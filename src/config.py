@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _SAFE_TABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SAFE_SCHEMA_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,11 @@ class Settings:
     max_upload_mb: int
     documents_dir: Path
     chat_fallback_models: tuple[str, ...] = ()
+    sql_schema_name: str = "biz"
+    readonly_database_url: str | None = None
+    max_sql_rows: int = 100
+    sql_timeout_ms: int = 5000
+    structured_dir: Path = PROJECT_ROOT / "data" / "structured"
 
     @property
     def max_upload_bytes(self) -> int:
@@ -123,6 +129,15 @@ def get_settings(env_file: Path | None = PROJECT_ROOT / ".env") -> Settings:
     top_k = _parse_positive_int("RETRIEVAL_TOP_K", "5")
     max_upload_mb = _parse_positive_int("MAX_UPLOAD_MB", "25")
 
+    sql_schema_name = os.getenv("SQL_SCHEMA_NAME", "biz").strip().lower()
+    if not _SAFE_SCHEMA_NAME_RE.match(sql_schema_name) or sql_schema_name == "public":
+        raise ValueError(
+            "SQL_SCHEMA_NAME must be a lowercase identifier (e.g. 'biz') distinct from 'public'."
+        )
+    readonly_database_url = (os.getenv("READONLY_DATABASE_URL") or "").strip() or None
+    max_sql_rows = _parse_positive_int("MAX_SQL_ROWS", "100")
+    sql_timeout_ms = _parse_positive_int("SQL_TIMEOUT_MS", "5000")
+
     return Settings(
         gemini_api_key=api_key,
         chat_model=chat_model,
@@ -136,4 +151,9 @@ def get_settings(env_file: Path | None = PROJECT_ROOT / ".env") -> Settings:
         max_upload_mb=max_upload_mb,
         documents_dir=PROJECT_ROOT / "data" / "documents",
         chat_fallback_models=fallback_models,
+        sql_schema_name=sql_schema_name,
+        readonly_database_url=readonly_database_url,
+        max_sql_rows=max_sql_rows,
+        sql_timeout_ms=sql_timeout_ms,
+        structured_dir=PROJECT_ROOT / "data" / "structured",
     )

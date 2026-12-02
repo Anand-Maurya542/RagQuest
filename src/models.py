@@ -39,3 +39,54 @@ class RagResponse:
     index_empty: bool = False
     model_used: str | None = None
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class StructuredTableResult:
+    """Outcome of loading a CSV or Excel sheet into a PostgreSQL business table."""
+
+    source: str
+    table_name: str
+    status: Literal["loaded", "replaced", "skipped_unchanged"]
+    row_count: int
+    column_count: int
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class TableSchemaInfo:
+    """Inspected schema metadata for one structured business table."""
+
+    table_name: str
+    row_count: int
+    columns: list[tuple[str, str]]
+    sample_rows: list[dict] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SqlExecutionResult:
+    """Validated read-only SQL execution output."""
+
+    sql: str
+    columns: list[str]
+    rows: list[dict]
+    row_count: int
+    truncated: bool
+    execution_ms: float
+
+
+@dataclass(frozen=True)
+class SqlAnswerResult:
+    """Natural-language-to-SQL answer paired with executed SQL and tabular rows."""
+
+    question: str
+    sql: str | None
+    answer: str
+    columns: list[str] = field(default_factory=list)
+    rows: list[dict] = field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+    execution_ms: float | None = None
+    model_used: str | None = None
+    error: str | None = None
+    schema_empty: bool = False

@@ -157,7 +157,7 @@ def test_answer_question_falls_back_on_503_and_preserves_evidence_if_all_fail(tm
         if model_name == "gemini-3.8-flash":
             class Failing:
                 def invoke(self, _messages):
-                    raise RuntimeError("503 UNAVAILABLE: high demand")
+                    raise RuntimeError("504 DEADLINE_EXCEEDED: Deadline expired")
             return Failing()
         return FakeChatModel("Creator payout was $45,000 [S1].")
 

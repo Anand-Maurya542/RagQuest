@@ -2,12 +2,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
 from src.config import get_settings
 from src.ingestion import SUPPORTED_EXTENSIONS, index_file_bytes, validate_file_input
 from src.models import EvidenceItem
 from src.rag import answer_question
+from src.sql_qa import answer_sql_question
+from src.sql_schema import inspect_business_schema
+from src.structured_ingestion import (
+    STRUCTURED_EXTENSIONS,
+    load_structured_file_bytes,
+    validate_structured_input,
+)
 from src.vector_store import (
     check_database_health,
     get_index_stats,
@@ -15,9 +23,9 @@ from src.vector_store import (
     get_vector_store,
 )
 
-st.set_page_config(page_title="Business Intelligence RAG", page_icon="🔎", layout="wide")
-st.title("🔎 Business Intelligence Assistant — Milestone 1")
-st.caption("Document ingestion + Gemini embeddings + PostgreSQL/pgvector + evidence-backed Q&A")
+st.set_page_config(page_title="Business Intelligence Assistant", page_icon="🔎", layout="wide")
+st.title("🔎 Multi-Source Business Intelligence Assistant")
+st.caption("Milestone 1 (Document RAG) + Milestone 2 (Structured Data & Read-Only SQL)")
 
 try:
     settings = get_settings()
@@ -52,15 +60,13 @@ def _render_evidence_items(sources: list[dict | EvidenceItem], expanded: bool = 
             st.caption(item["content"][:1200])
 
 
-def save_upload(uploaded_file) -> tuple[Path, bytes]:
-    """Save uploaded bytes using a sanitized basename within data/documents/."""
+def _save_to_dir(uploaded_file, target_dir: Path, validate_fn) -> tuple[Path, bytes]:
     raw = uploaded_file.getvalue()
-    clean_name, _ = validate_file_input(
+    clean_name, _ = validate_fn(
         uploaded_file.name,
         raw,
         max_bytes=settings.max_upload_bytes,
     )
-    target_dir = settings.documents_dir
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / clean_name
     target.write_bytes(raw)
@@ -92,158 +98,337 @@ def _display_index_result(result) -> None:
         st.warning(warning)
 
 
+def _display_structured_results(results) -> None:
+    for res in results:
+        if res.status == "loaded":
+            st.success(
+                f"Loaded `{settings.sql_schema_name}.{res.table_name}` from {res.source}: "
+                f"{res.row_count} rows, {res.column_count} columns"
+            )
+        elif res.status == "replaced":
+            st.success(
+                f"Updated `{settings.sql_schema_name}.{res.table_name}` from {res.source}: "
+                f"{res.row_count} rows, {res.column_count} columns"
+            )
+        else:
+            st.info(f"Skipped `{settings.sql_schema_name}.{res.table_name}`: unchanged file already loaded")
+        for warning in res.warnings:
+            st.warning(warning)
+
+
 with st.sidebar:
     st.subheader("System status")
     st.success("Gemini API key configured")
     st.code(settings.chat_model, language="text")
+    if settings.chat_fallback_models:
+        st.caption(f"Fallback models: {', '.join(settings.chat_fallback_models)}")
     st.caption(f"Embedding: {settings.embedding_model} ({settings.embedding_dimensions}d)")
     st.caption(f"Chunking: size={settings.chunk_size}, overlap={settings.chunk_overlap} | Top-K={settings.retrieval_top_k}")
-    st.caption(f"Upload limit: {settings.max_upload_mb} MB per file")
+    st.caption(f"SQL limits: max_rows={settings.max_sql_rows}, timeout={settings.sql_timeout_ms}ms")
 
     try:
         db_health = check_database_health(settings)
-        st.success(f"PostgreSQL + pgvector ready ({db_health['document_count']} docs, {db_health['chunk_count']} chunks)")
+        st.success(
+            f"pgvector ready ({db_health['document_count']} docs, {db_health['chunk_count']} chunks)"
+        )
         if db_health["sources"]:
-            with st.expander("Indexed documents"):
+            with st.expander("Indexed documents (Milestone 1)"):
                 for src in db_health["sources"]:
                     st.caption(f"• {src['source']} ({src['file_type']}, {src['chunk_count']} chunks)")
     except Exception as exc:
         st.error(f"Database unavailable: {exc}")
 
+    try:
+        schema_tables = inspect_business_schema(settings, sample_limit=1)
+        st.info(f"SQL schema `{settings.sql_schema_name}`: {len(schema_tables)} table(s)")
+        if schema_tables:
+            with st.expander("Business tables (Milestone 2)"):
+                for tbl in schema_tables:
+                    st.caption(f"• {settings.sql_schema_name}.{tbl.table_name} ({tbl.row_count} rows)")
+    except Exception as exc:
+        st.warning(f"Could not inspect SQL schema: {exc}")
+
     st.divider()
-    st.markdown("**Supported document formats**")
-    st.write("PDF, DOCX, TXT, MD")
-    st.caption("CSV/Excel are reserved for Milestone 2. Scanned PDFs require OCR (not in Milestone 1).")
+    st.caption(f"Docs folder: {settings.documents_dir}")
+    st.caption(f"Structured folder: {settings.structured_dir}")
 
 
-st.header("1. Add and index documents")
-uploaded_files = st.file_uploader(
-    "Choose competition documents",
-    type=["pdf", "docx", "txt", "md"],
-    accept_multiple_files=True,
+doc_tab, sql_tab = st.tabs(
+    ["📄 Document RAG (Milestone 1)", "🗄️ Structured Data & SQL (Milestone 2)"]
 )
 
-col1, col2 = st.columns(2)
-with col1:
-    index_uploads_clicked = st.button(
-        "Save and index uploaded files",
-        type="primary",
-        disabled=not uploaded_files,
-        use_container_width=True,
-    )
-with col2:
-    index_folder_clicked = st.button(
-        "Index files already in data/documents",
-        use_container_width=True,
+with doc_tab:
+    st.header("1. Add and index unstructured documents")
+    uploaded_files = st.file_uploader(
+        "Choose PDF, DOCX, TXT, or Markdown documents",
+        type=["pdf", "docx", "txt", "md"],
+        accept_multiple_files=True,
+        key="doc_uploader",
     )
 
-if index_uploads_clicked and uploaded_files:
-    store = get_store_or_error()
-    if store is not None:
-        for uploaded in uploaded_files:
-            try:
-                saved_path, raw_bytes = save_upload(uploaded)
-                with st.spinner(f"Indexing {saved_path.name}..."):
-                    existing_id = get_indexed_document_id(saved_path.name, settings)
-                    result = index_file_bytes(
-                        saved_path.name,
-                        raw_bytes,
-                        store,
-                        settings,
-                        existing_doc_id=existing_id,
-                    )
-                _display_index_result(result)
-            except Exception as exc:
-                st.error(f"Failed to index {uploaded.name}: {exc}")
+    col1, col2 = st.columns(2)
+    with col1:
+        index_uploads_clicked = st.button(
+            "Save and index uploaded files",
+            type="primary",
+            disabled=not uploaded_files,
+            use_container_width=True,
+        )
+    with col2:
+        index_folder_clicked = st.button(
+            "Index files already in data/documents",
+            use_container_width=True,
+        )
 
-if index_folder_clicked:
-    store = get_store_or_error()
-    if store is not None:
-        files = sorted(
-            path for path in settings.documents_dir.iterdir()
-            if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
-        ) if settings.documents_dir.exists() else []
-        if not files:
-            st.warning(f"No supported documents found in {settings.documents_dir}")
-        else:
-            for path in files:
+    if index_uploads_clicked and uploaded_files:
+        store = get_store_or_error()
+        if store is not None:
+            for uploaded in uploaded_files:
                 try:
-                    with st.spinner(f"Indexing {path.name}..."):
-                        existing_id = get_indexed_document_id(path.name, settings)
+                    saved_path, raw_bytes = _save_to_dir(
+                        uploaded, settings.documents_dir, validate_file_input
+                    )
+                    with st.spinner(f"Indexing {saved_path.name}..."):
+                        existing_id = get_indexed_document_id(saved_path.name, settings)
                         result = index_file_bytes(
-                            path.name,
-                            path.read_bytes(),
+                            saved_path.name,
+                            raw_bytes,
                             store,
                             settings,
                             existing_doc_id=existing_id,
                         )
                     _display_index_result(result)
                 except Exception as exc:
-                    st.error(f"Failed to index {path.name}: {exc}")
+                    st.error(f"Failed to index {uploaded.name}: {exc}")
 
-st.caption(f"Local document folder: {settings.documents_dir}")
-st.divider()
-st.header("2. Ask questions about indexed documents")
-
-if "chat_history" not in st.session_state:
-    st.session_state.chat_history = []
-
-for message in st.session_state.chat_history:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
-        if message.get("sources"):
-            _render_evidence_items(message["sources"], expanded=False)
-
-question = st.chat_input("Ask a question grounded in your uploaded documents...")
-if question:
-    st.session_state.chat_history.append({"role": "user", "content": question})
-    with st.chat_message("user"):
-        st.markdown(question)
-
-    with st.chat_message("assistant"):
+    if index_folder_clicked:
         store = get_store_or_error()
         if store is not None:
-            try:
-                stats = get_index_stats(settings)
-                with st.spinner("Searching documents and preparing an answer..."):
-                    rag_response = answer_question(
-                        question,
-                        store,
-                        settings,
-                        index_chunk_count=stats["chunk_count"],
-                    )
-                if rag_response.error:
-                    st.warning(rag_response.answer)
-                    st.caption(f"API detail: {rag_response.error}")
-                elif rag_response.index_empty:
-                    st.warning(rag_response.answer)
-                else:
-                    st.markdown(rag_response.answer)
-                    if rag_response.model_used and rag_response.model_used != settings.chat_model:
-                        st.caption(
-                            f"Answered using fallback model `{rag_response.model_used}` "
-                            f"because `{settings.chat_model}` was temporarily unavailable/rate-limited."
-                        )
-                _render_evidence_items(rag_response.evidence, expanded=True)
+            files = sorted(
+                path for path in settings.documents_dir.iterdir()
+                if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
+            ) if settings.documents_dir.exists() else []
+            if not files:
+                st.warning(f"No supported documents found in {settings.documents_dir}")
+            else:
+                for path in files:
+                    try:
+                        with st.spinner(f"Indexing {path.name}..."):
+                            existing_id = get_indexed_document_id(path.name, settings)
+                            result = index_file_bytes(
+                                path.name,
+                                path.read_bytes(),
+                                store,
+                                settings,
+                                existing_doc_id=existing_id,
+                            )
+                        _display_index_result(result)
+                    except Exception as exc:
+                        st.error(f"Failed to index {path.name}: {exc}")
 
-                serialized_sources = [
-                    {
-                        "label": item.label,
-                        "source": item.source,
-                        "file_type": item.file_type,
-                        "page": item.page,
-                        "chunk_index": item.chunk_index,
-                        "score": item.score,
-                        "content": item.content,
-                    }
-                    for item in rag_response.evidence
-                ]
-                st.session_state.chat_history.append(
+    st.divider()
+    st.header("2. Ask questions about indexed documents")
+
+    if "chat_history" not in st.session_state:
+        st.session_state.chat_history = []
+
+    for message in st.session_state.chat_history:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            if message.get("sources"):
+                _render_evidence_items(message["sources"], expanded=False)
+
+    question = st.chat_input("Ask a question grounded in your uploaded documents...", key="doc_chat_input")
+    if question:
+        st.session_state.chat_history.append({"role": "user", "content": question})
+        with st.chat_message("user"):
+            st.markdown(question)
+
+        with st.chat_message("assistant"):
+            store = get_store_or_error()
+            if store is not None:
+                try:
+                    stats = get_index_stats(settings)
+                    with st.spinner("Searching documents and preparing an answer..."):
+                        rag_response = answer_question(
+                            question,
+                            store,
+                            settings,
+                            index_chunk_count=stats["chunk_count"],
+                        )
+                    if rag_response.error:
+                        st.warning(rag_response.answer)
+                        st.caption(f"API detail: {rag_response.error}")
+                    elif rag_response.index_empty:
+                        st.warning(rag_response.answer)
+                    else:
+                        st.markdown(rag_response.answer)
+                        if rag_response.model_used and rag_response.model_used != settings.chat_model:
+                            st.caption(
+                                f"Answered using fallback model `{rag_response.model_used}` "
+                                f"because `{settings.chat_model}` was temporarily unavailable/rate-limited."
+                            )
+                    _render_evidence_items(rag_response.evidence, expanded=True)
+
+                    serialized_sources = [
+                        {
+                            "label": item.label,
+                            "source": item.source,
+                            "file_type": item.file_type,
+                            "page": item.page,
+                            "chunk_index": item.chunk_index,
+                            "score": item.score,
+                            "content": item.content,
+                        }
+                        for item in rag_response.evidence
+                    ]
+                    st.session_state.chat_history.append(
+                        {
+                            "role": "assistant",
+                            "content": rag_response.answer,
+                            "sources": serialized_sources,
+                        }
+                    )
+                except Exception as exc:
+                    st.error(f"Question failed: {exc}")
+
+
+with sql_tab:
+    st.header("1. Load CSV / Excel / SQLite tables into PostgreSQL")
+    st.caption(
+        f"Structured tables are stored in schema `{settings.sql_schema_name}` (strictly separate from "
+        f"`public.{settings.vector_table_name}`) and queried with validated read-only SELECT statements."
+    )
+
+    structured_uploads = st.file_uploader(
+        "Choose CSV, Excel (.xlsx), or SQLite (.db / .sqlite) datasets",
+        type=["csv", "xlsx", "db", "sqlite", "sqlite3"],
+        accept_multiple_files=True,
+        key="structured_uploader",
+    )
+
+    scol1, scol2 = st.columns(2)
+    with scol1:
+        load_uploads_clicked = st.button(
+            "Save and load uploaded datasets",
+            type="primary",
+            disabled=not structured_uploads,
+            use_container_width=True,
+        )
+    with scol2:
+        load_folder_clicked = st.button(
+            "Load datasets from data/ (structured, database, logs/*.csv)",
+            use_container_width=True,
+        )
+
+    if load_uploads_clicked and structured_uploads:
+        for uploaded in structured_uploads:
+            try:
+                saved_path, raw_bytes = _save_to_dir(
+                    uploaded, settings.structured_dir, validate_structured_input
+                )
+                with st.spinner(f"Loading {saved_path.name} into PostgreSQL..."):
+                    results = load_structured_file_bytes(saved_path.name, raw_bytes, settings)
+                _display_structured_results(results)
+            except Exception as exc:
+                st.error(f"Failed to load {uploaded.name}: {exc}")
+
+    if load_folder_clicked:
+        data_root = settings.structured_dir.parent
+        candidate_dirs = [
+            (settings.structured_dir, STRUCTURED_EXTENSIONS),
+            (data_root / "database", {".db", ".sqlite", ".sqlite3"}),
+            (data_root / "logs", {".csv"}),
+        ]
+        files: list[Path] = []
+        for folder, allowed_exts in candidate_dirs:
+            if folder.exists():
+                files.extend(
+                    sorted(
+                        path for path in folder.iterdir()
+                        if path.is_file() and path.suffix.lower() in allowed_exts
+                    )
+                )
+        if not files:
+            st.warning(f"No CSV/XLSX/DB files found in {settings.structured_dir}, data/database, or data/logs.")
+        else:
+            for path in files:
+                try:
+                    with st.spinner(f"Loading {path.name} into PostgreSQL..."):
+                        results = load_structured_file_bytes(path.name, path.read_bytes(), settings)
+                    _display_structured_results(results)
+                except Exception as exc:
+                    st.error(f"Failed to load {path.name}: {exc}")
+
+    try:
+        current_tables = inspect_business_schema(settings, sample_limit=3)
+    except Exception as exc:
+        current_tables = []
+        st.error(f"Schema inspection failed: {exc}")
+
+    if current_tables:
+        with st.expander("Inspect loaded table schemas & sample rows", expanded=False):
+            for tbl in current_tables:
+                st.markdown(f"**`{settings.sql_schema_name}.{tbl.table_name}`** — {tbl.row_count} rows")
+                cols_text = ", ".join(f"`{name}` ({dtype})" for name, dtype in tbl.columns)
+                st.caption(cols_text)
+                if tbl.sample_rows:
+                    st.dataframe(pd.DataFrame(tbl.sample_rows), use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.header("2. Ask structured business questions (Read-Only NL-to-SQL)")
+
+    if "sql_history" not in st.session_state:
+        st.session_state.sql_history = []
+
+    for msg in st.session_state.sql_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            if msg.get("sql"):
+                with st.expander("SQL query & returned rows"):
+                    st.code(msg["sql"], language="sql")
+                    if msg.get("rows"):
+                        st.dataframe(pd.DataFrame(msg["rows"]), use_container_width=True, hide_index=True)
+
+    sql_question = st.chat_input(
+        "Ask a question over your structured tables (e.g., payouts, totals, joins)...",
+        key="sql_chat_input",
+    )
+    if sql_question:
+        st.session_state.sql_history.append({"role": "user", "content": sql_question})
+        with st.chat_message("user"):
+            st.markdown(sql_question)
+
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner("Inspecting schema, generating read-only SQL, and querying PostgreSQL..."):
+                    sql_res = answer_sql_question(sql_question, settings, schema_tables=current_tables)
+                if sql_res.error:
+                    st.warning(sql_res.answer)
+                    st.caption(f"Detail: {sql_res.error}")
+                elif sql_res.schema_empty:
+                    st.warning(sql_res.answer)
+                else:
+                    st.markdown(sql_res.answer)
+                    if sql_res.model_used and sql_res.model_used != settings.chat_model:
+                        st.caption(f"Answered using fallback model `{sql_res.model_used}`.")
+
+                if sql_res.sql:
+                    with st.expander("SQL query & returned rows", expanded=True):
+                        st.code(sql_res.sql, language="sql")
+                        if sql_res.execution_ms is not None:
+                            trunc_note = " (truncated to row limit)" if sql_res.truncated else ""
+                            st.caption(f"Returned {sql_res.row_count} row(s) in {sql_res.execution_ms} ms{trunc_note}")
+                        if sql_res.rows:
+                            st.dataframe(pd.DataFrame(sql_res.rows), use_container_width=True, hide_index=True)
+
+                st.session_state.sql_history.append(
                     {
                         "role": "assistant",
-                        "content": rag_response.answer,
-                        "sources": serialized_sources,
+                        "content": sql_res.answer,
+                        "sql": sql_res.sql,
+                        "rows": sql_res.rows,
                     }
                 )
             except Exception as exc:
-                st.error(f"Question failed: {exc}")
+                st.error(f"SQL question failed: {exc}")
