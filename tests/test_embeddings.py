@@ -59,3 +59,29 @@ def test_verify_embedding_dimension_checks_mismatch() -> None:
 
     with pytest.raises(RuntimeError, match="Embedding dimension mismatch"):
         verify_embedding_dimension(emb, 768)
+
+
+def test_embedding_rate_limit_retries_with_backoff() -> None:
+    sleeps: list[float] = []
+
+    class FlakyEmbedder(StubEmbedder):
+        attempts = 0
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            FlakyEmbedder.attempts += 1
+            if FlakyEmbedder.attempts == 1:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED. Please retry in 3.5s.")
+            return super().embed_documents(texts)
+
+    emb = GeminiRetrievalEmbeddings(
+        api_key="test-key",
+        model="gemini-embedding-001",
+        dimensions=4,
+        embedder_cls=FlakyEmbedder,
+        sleep_fn=sleeps.append,
+        max_rate_limit_retries=2,
+    )
+    vecs = emb.embed_documents(["hello"])
+    assert len(vecs) == 1
+    assert len(sleeps) == 1
+    assert sleeps[0] == pytest.approx(4.5)
