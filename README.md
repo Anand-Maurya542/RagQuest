@@ -1,8 +1,9 @@
-# Business Intelligence Assistant — Milestones 1 & 2
+# Business Intelligence Assistant — Milestones 1, 2 & 3
 
 Multi-source Business Intelligence Assistant built with Python 3.12, LangChain, Google Gemini (`gemini-3.8-flash` with automatic `gemini-3.5-flash` fallback + `gemini-embedding-001`), PostgreSQL + `pgvector`, and Streamlit:
 - **Milestone 1 (Document RAG):** PDF, DOCX, TXT, and Markdown ingestion into `public.document_chunks` with citations.
-- **Milestone 2 (Structured Data & SQL):** CSV and Excel (`.xlsx`) ingestion into schema `biz` with validated read-only NL-to-SQL.
+- **Milestone 2 (Structured Data & SQL):** CSV, Excel (`.xlsx`), and SQLite (`.db`/`.sqlite`) ingestion into schema `biz` with validated read-only NL-to-SQL.
+- **Milestone 3 (LangGraph Orchestrator):** Explicit 5-node `StateGraph` (`classify_query` -> `search_documents` / `query_database` -> `aggregate_evidence` -> `generate_final_answer`) with Pydantic schemas, deterministic cross-source analysis, and 6-section grounded reports.
 
 See [docs/PROJECT_LEARNING_GUIDE.md](docs/PROJECT_LEARNING_GUIDE.md) for a complete component-by-component architecture guide.
 
@@ -50,9 +51,13 @@ pytest -v
 # Database & pgvector health check
 python main.py health
 
-# Optional live Gemini + pgvector & SQL round-trip smoke tests (use temporary table/schema)
+# Index all documents in data/documents (idempotent)
+python main.py index-docs
+
+# Optional live smoke tests (Milestone 1, 2, and 3)
 python main.py smoke
 python main.py smoke-sql
+python main.py smoke-m3
 ```
 
 ## 6. Run the Streamlit app

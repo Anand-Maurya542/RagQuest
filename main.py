@@ -8,7 +8,8 @@ from sqlalchemy import create_engine, text
 
 from src.config import PROJECT_ROOT, get_settings
 from src.embeddings import GeminiRetrievalEmbeddings, verify_embedding_dimension
-from src.ingestion import index_file_bytes
+from src.ingestion import SUPPORTED_EXTENSIONS, index_file_bytes
+from src.orchestrator import run_orchestrator
 from src.rag import answer_question
 from src.retrieval import retrieve_evidence
 from src.sql_qa import answer_sql_question
@@ -18,6 +19,7 @@ from src.vector_store import (
     build_vector_store,
     check_database_health,
     get_indexed_document_id,
+    get_vector_store,
 )
 
 
@@ -32,6 +34,26 @@ def cmd_health() -> int:
     )
     biz_tables = list_business_tables(settings)
     print(f"SQL Schema OK | schema={settings.sql_schema_name} | tables={biz_tables}")
+    return 0
+
+
+def cmd_index_docs() -> int:
+    settings = get_settings()
+    store = get_vector_store()
+    files = sorted(
+        p for p in settings.documents_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS
+    )
+    for path in files:
+        existing_id = get_indexed_document_id(path.name, settings)
+        res = index_file_bytes(
+            path.name,
+            path.read_bytes(),
+            store,
+            settings,
+            existing_doc_id=existing_id,
+        )
+        print(f"{res.source}: {res.status} ({res.chunk_count} chunks)")
     return 0
 
 
@@ -125,17 +147,45 @@ def cmd_smoke_sql() -> int:
     return 0
 
 
+def cmd_smoke_m3() -> int:
+    settings = get_settings()
+    store = get_vector_store()
+    state = run_orchestrator(
+        "Which creator received a major Q3 payout despite failing mandatory onboarding/KYC requirements? "
+        "How much was paid, who approved it, and what onboarding/monetization policy applies?",
+        settings,
+        vector_store=store,
+    )
+    classification = state["classification"]
+    print(
+        f"M3 StateGraph OK | route={classification.route if classification else None} | "
+        f"model={state['model_used']} | tools={state['tools_executed']} | status={state['tool_status']}"
+    )
+    print("Errors:", state["errors"])
+    print("Citations:", [f"{r.evidence_id}:{r.source_reference}" for r in state["evidence_records"]])
+    print("Final response:\n", state["final_response"])
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Business Intelligence Assistant CLI checks")
-    parser.add_argument("command", choices=["health", "smoke", "smoke-sql"], help="Check to execute")
+    parser.add_argument(
+        "command",
+        choices=["health", "index-docs", "smoke", "smoke-sql", "smoke-m3"],
+        help="Command to execute",
+    )
     args = parser.parse_args()
 
     try:
         if args.command == "health":
             return cmd_health()
+        if args.command == "index-docs":
+            return cmd_index_docs()
         if args.command == "smoke":
             return cmd_smoke()
-        return cmd_smoke_sql()
+        if args.command == "smoke-sql":
+            return cmd_smoke_sql()
+        return cmd_smoke_m3()
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

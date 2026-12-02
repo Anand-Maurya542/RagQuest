@@ -90,3 +90,27 @@ class SqlAnswerResult:
     model_used: str | None = None
     error: str | None = None
     schema_empty: bool = False
+
+
+@dataclass(frozen=True)
+class ToolTraceStep:
+    """Recorded tool invocation from the Milestone 3 orchestrator."""
+
+    step: int
+    tool_name: str
+    arguments: dict
+    output_preview: str
+
+
+@dataclass(frozen=True)
+class InvestigationResult:
+    """Multi-source investigation answer paired with full tool trace and citations."""
+
+    question: str
+    answer: str
+    steps: list[ToolTraceStep] = field(default_factory=list)
+    citations: list[str] = field(default_factory=list)
+    sql_queries: list[str] = field(default_factory=list)
+    doc_evidence: list[EvidenceItem] = field(default_factory=list)
+    model_used: str | None = None
+    error: str | None = None

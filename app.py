@@ -8,6 +8,7 @@ import streamlit as st
 from src.config import get_settings
 from src.ingestion import SUPPORTED_EXTENSIONS, index_file_bytes, validate_file_input
 from src.models import EvidenceItem
+from src.orchestrator import run_orchestrator
 from src.rag import answer_question
 from src.sql_qa import answer_sql_question
 from src.sql_schema import inspect_business_schema
@@ -25,7 +26,7 @@ from src.vector_store import (
 
 st.set_page_config(page_title="Business Intelligence Assistant", page_icon="🔎", layout="wide")
 st.title("🔎 Multi-Source Business Intelligence Assistant")
-st.caption("Milestone 1 (Document RAG) + Milestone 2 (Structured Data & Read-Only SQL)")
+st.caption("Milestone 1 (Document RAG) + Milestone 2 (Read-Only SQL) + Milestone 3 (LangGraph Orchestrator)")
 
 try:
     settings = get_settings()
@@ -60,6 +61,85 @@ def _render_evidence_items(sources: list[dict | EvidenceItem], expanded: bool = 
             st.caption(item["content"][:1200])
 
 
+def _render_orchestration_details(payload: dict, expanded: bool = False) -> None:
+    route = payload.get("route", "unknown")
+    route_reason = payload.get("route_explanation", "")
+    tools_executed = payload.get("tools_executed", [])
+    tool_status = payload.get("tool_status", {})
+    evidence_records = payload.get("evidence_records", [])
+    sql_details = payload.get("sql_details")
+    doc_chunks = payload.get("doc_chunks", [])
+    analysis = payload.get("analysis")
+    errors = payload.get("errors", [])
+
+    st.caption(
+        f"**Selected route:** `{route}` | **Tools executed:** "
+        f"{', '.join(tools_executed) if tools_executed else 'none (direct)'}"
+    )
+    if route_reason:
+        st.caption(f"Routing rationale: {route_reason}")
+
+    with st.expander("Orchestration details, evidence citations & tool outputs", expanded=expanded):
+        if tool_status:
+            st.markdown("**Tool execution status**")
+            st.json(tool_status)
+
+        if errors:
+            st.markdown("**Errors / fallback notices**")
+            for err in errors:
+                st.warning(err)
+
+        if evidence_records:
+            st.markdown("**Aggregated evidence citations**")
+            for rec in evidence_records:
+                st.markdown(f"- **`[{rec['evidence_id']}]`** ({rec['source_type']}) — `{rec['source_reference']}`")
+
+        if sql_details and sql_details.get("sql"):
+            st.markdown("**SQL query details**")
+            st.code(sql_details["sql"], language="sql")
+            st.caption(
+                f"Tables: {', '.join(sql_details.get('table_names', [])) or 'N/A'} | "
+                f"Rows: {sql_details.get('row_count', 0)}"
+                + (f" | {sql_details['execution_ms']} ms" if sql_details.get("execution_ms") is not None else "")
+            )
+            if sql_details.get("rows"):
+                st.dataframe(pd.DataFrame(sql_details["rows"]), width="stretch", hide_index=True)
+
+        if doc_chunks:
+            st.markdown("**Retrieved document references**")
+            for chunk in doc_chunks:
+                page_txt = f", page {chunk['page']}" if chunk.get("page") is not None else ", no PDF page"
+                st.markdown(f"**{chunk['source']}{page_txt}** (`{chunk['chunk_id']}`)")
+                st.caption(chunk["text"][:1000])
+
+        if analysis:
+            if analysis.get("numeric_comparisons") or analysis.get("conflicts"):
+                st.markdown("**Deterministic cross-source analysis**")
+                for conflict in analysis.get("conflicts", []):
+                    st.warning(conflict)
+                if analysis.get("numeric_comparisons"):
+                    st.dataframe(pd.DataFrame(analysis["numeric_comparisons"]), width="stretch", hide_index=True)
+
+
+def _serialize_orchestrator_state(state: dict) -> dict:
+    classification = state.get("classification")
+    sql_res = state.get("sql_result")
+    doc_res = state.get("document_result")
+    analysis = state.get("analysis")
+    return {
+        "route": classification.route if classification else "direct",
+        "route_explanation": classification.explanation if classification else "",
+        "tools_executed": list(state.get("tools_executed", [])),
+        "tool_status": dict(state.get("tool_status", {})),
+        "evidence_records": [r.model_dump() for r in state.get("evidence_records", [])],
+        "sql_details": sql_res.model_dump() if sql_res else None,
+        "doc_chunks": [c.model_dump() for c in doc_res.chunks] if doc_res else [],
+        "analysis": analysis.model_dump() if analysis else None,
+        "errors": list(state.get("errors", [])),
+        "model_used": state.get("model_used"),
+    }
+
+
 def _save_to_dir(uploaded_file, target_dir: Path, validate_fn) -> tuple[Path, bytes]:
     raw = uploaded_file.getvalue()
     clean_name, _ = validate_fn(
@@ -73,15 +153,16 @@ def _save_to_dir(uploaded_file, target_dir: Path, validate_fn) -> tuple[Path, by
     return target, raw
 
 
-def get_store_or_error():
+def get_store_or_error(show_ui_error: bool = True):
     try:
         return get_vector_store()
     except Exception as exc:
-        st.error(f"Could not initialize PostgreSQL/pgvector store: {exc}")
-        st.info(
-            "Verify Docker PostgreSQL is running (`docker compose up -d db`), "
-            "the `vector` extension is available, and EMBEDDING_DIMENSIONS matches the table."
-        )
+        if show_ui_error:
+            st.error(f"Could not initialize PostgreSQL/pgvector store: {exc}")
+            st.info(
+                "Verify Docker PostgreSQL is running (`docker compose up -d db`), "
+                "the `vector` extension is available, and EMBEDDING_DIMENSIONS matches the table."
+            )
         return None
 
 
@@ -124,7 +205,6 @@ with st.sidebar:
         st.caption(f"Fallback models: {', '.join(settings.chat_fallback_models)}")
     st.caption(f"Embedding: {settings.embedding_model} ({settings.embedding_dimensions}d)")
     st.caption(f"Chunking: size={settings.chunk_size}, overlap={settings.chunk_overlap} | Top-K={settings.retrieval_top_k}")
-    st.caption(f"SQL limits: max_rows={settings.max_sql_rows}, timeout={settings.sql_timeout_ms}ms")
 
     try:
         db_health = check_database_health(settings)
@@ -153,9 +233,58 @@ with st.sidebar:
     st.caption(f"Structured folder: {settings.structured_dir}")
 
 
-doc_tab, sql_tab = st.tabs(
-    ["📄 Document RAG (Milestone 1)", "🗄️ Structured Data & SQL (Milestone 2)"]
+orch_tab, doc_tab, sql_tab = st.tabs(
+    [
+        "🧠 Multi-Source Orchestrator (Milestone 3)",
+        "📄 Document RAG (Milestone 1)",
+        "🗄️ Structured Data & SQL (Milestone 2)",
+    ]
 )
+
+with orch_tab:
+    st.header("Ask questions across documents and PostgreSQL tables")
+    st.caption(
+        "LangGraph `StateGraph` classifies each question (`documents`, `sql`, `both`, or `direct`), "
+        "runs only required tools, aggregates evidence, performs deterministic checks, and synthesizes a 6-part report."
+    )
+
+    if "orchestrator_history" not in st.session_state:
+        st.session_state.orchestrator_history = []
+
+    for msg in st.session_state.orchestrator_history:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            if msg.get("details"):
+                _render_orchestration_details(msg["details"], expanded=False)
+
+    orch_question = st.chat_input(
+        "Ask a document, SQL, cross-source, or conversational question...",
+        key="orchestrator_chat_input",
+    )
+    if orch_question:
+        st.session_state.orchestrator_history.append({"role": "user", "content": orch_question})
+        with st.chat_message("user"):
+            st.markdown(orch_question)
+
+        with st.chat_message("assistant"):
+            store = get_store_or_error(show_ui_error=False)
+            try:
+                with st.spinner("Classifying query, running LangGraph workflow, and synthesizing evidence..."):
+                    final_state = run_orchestrator(orch_question, settings, vector_store=store)
+                st.markdown(final_state["final_response"])
+                details = _serialize_orchestrator_state(final_state)
+                if details.get("model_used") and details["model_used"] != settings.chat_model:
+                    st.caption(f"Model used: `{details['model_used']}` (fallback from `{settings.chat_model}`)")
+                _render_orchestration_details(details, expanded=True)
+                st.session_state.orchestrator_history.append(
+                    {
+                        "role": "assistant",
+                        "content": final_state["final_response"],
+                        "details": details,
+                    }
+                )
+            except Exception as exc:
+                st.error(f"Orchestration failed: {exc}")
 
 with doc_tab:
     st.header("1. Add and index unstructured documents")
@@ -172,12 +301,12 @@ with doc_tab:
             "Save and index uploaded files",
             type="primary",
             disabled=not uploaded_files,
-            use_container_width=True,
+            width="stretch",
         )
     with col2:
         index_folder_clicked = st.button(
             "Index files already in data/documents",
-            use_container_width=True,
+            width="stretch",
         )
 
     if index_uploads_clicked and uploaded_files:
@@ -313,12 +442,12 @@ with sql_tab:
             "Save and load uploaded datasets",
             type="primary",
             disabled=not structured_uploads,
-            use_container_width=True,
+            width="stretch",
         )
     with scol2:
         load_folder_clicked = st.button(
             "Load datasets from data/ (structured, database, logs/*.csv)",
-            use_container_width=True,
+            width="stretch",
         )
 
     if load_uploads_clicked and structured_uploads:
@@ -373,7 +502,7 @@ with sql_tab:
                 cols_text = ", ".join(f"`{name}` ({dtype})" for name, dtype in tbl.columns)
                 st.caption(cols_text)
                 if tbl.sample_rows:
-                    st.dataframe(pd.DataFrame(tbl.sample_rows), use_container_width=True, hide_index=True)
+                    st.dataframe(pd.DataFrame(tbl.sample_rows), width="stretch", hide_index=True)
 
     st.divider()
     st.header("2. Ask structured business questions (Read-Only NL-to-SQL)")
@@ -388,7 +517,7 @@ with sql_tab:
                 with st.expander("SQL query & returned rows"):
                     st.code(msg["sql"], language="sql")
                     if msg.get("rows"):
-                        st.dataframe(pd.DataFrame(msg["rows"]), use_container_width=True, hide_index=True)
+                        st.dataframe(pd.DataFrame(msg["rows"]), width="stretch", hide_index=True)
 
     sql_question = st.chat_input(
         "Ask a question over your structured tables (e.g., payouts, totals, joins)...",
@@ -420,7 +549,7 @@ with sql_tab:
                             trunc_note = " (truncated to row limit)" if sql_res.truncated else ""
                             st.caption(f"Returned {sql_res.row_count} row(s) in {sql_res.execution_ms} ms{trunc_note}")
                         if sql_res.rows:
-                            st.dataframe(pd.DataFrame(sql_res.rows), use_container_width=True, hide_index=True)
+                            st.dataframe(pd.DataFrame(sql_res.rows), width="stretch", hide_index=True)
 
                 st.session_state.sql_history.append(
                     {

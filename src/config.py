@@ -34,6 +34,8 @@ class Settings:
     max_sql_rows: int = 100
     sql_timeout_ms: int = 5000
     structured_dir: Path = PROJECT_ROOT / "data" / "structured"
+    data_dir: Path = PROJECT_ROOT / "data"
+    max_agent_steps: int = 8
 
     @property
     def max_upload_bytes(self) -> int:
@@ -137,6 +139,7 @@ def get_settings(env_file: Path | None = PROJECT_ROOT / ".env") -> Settings:
     readonly_database_url = (os.getenv("READONLY_DATABASE_URL") or "").strip() or None
     max_sql_rows = _parse_positive_int("MAX_SQL_ROWS", "100")
     sql_timeout_ms = _parse_positive_int("SQL_TIMEOUT_MS", "5000")
+    max_agent_steps = _parse_positive_int("MAX_AGENT_STEPS", "8")
 
     return Settings(
         gemini_api_key=api_key,
@@ -156,4 +159,6 @@ def get_settings(env_file: Path | None = PROJECT_ROOT / ".env") -> Settings:
         max_sql_rows=max_sql_rows,
         sql_timeout_ms=sql_timeout_ms,
         structured_dir=PROJECT_ROOT / "data" / "structured",
+        data_dir=PROJECT_ROOT / "data",
+        max_agent_steps=max_agent_steps,
     )

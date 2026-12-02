@@ -1,0 +1,973 @@
+{
+  "summary": {
+    "total_cases": 22,
+    "route_accuracy": 0.9091,
+    "tool_selection_accuracy": 0.9091,
+    "citation_accuracy": 1.0,
+    "doc_source_recall": 1.0,
+    "doc_page_hit_rate": 1.0,
+    "sql_table_recall": 0.5417,
+    "mean_fact_recall": 0.7941,
+    "abstention_rate": 1.0,
+    "latency_ms": {
+      "min": 4301.1,
+      "p50": 7577.8,
+      "mean": 9513.5,
+      "p95": 16343.6,
+      "max": 34919.4
+    },
+    "error_cases": [
+      "Q08",
+      "Q09",
+      "Q14",
+      "Q15",
+      "Q16",
+      "Q22"
+    ]
+  },
+  "cases": [
+    {
+      "id": "Q01",
+      "category": "documents",
+      "question": "According to MWI_Creator_Monetization_Policy_v4.pdf, what KYC status is mandatory before payout batch generation, and who owns and approved POL-MON-004?",
+      "expected_route": "documents",
+      "actual_route": "documents",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "MWI_Creator_Monetization_Policy_v4.pdf#p2",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p1",
+        "Creator_Onboarding_Checklist.docx",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash",
+      "latency_ms": 16343.6,
+      "answer_preview": "## Executive summary\n\nBased on **MWI_Creator_Monetization_Policy_v4.pdf**, the mandatory KYC status required before payout batch generation is **`VERIFIED`** (`kyc_status = 'VERIFIED'`). \n\nThe document **POL-MON-004** is owned by **Priya Sharma (EMP-040), Finance Operations Lead**, and was approved by **Siddharth Kapoor (EMP-001), VP of Partnerships**.\n\n---\n\n## Key findings\n\n* **Mandatory KYC Stat"
+    },
+    {
+      "id": "Q02",
+      "category": "documents",
+      "question": "In Q3_2026_Financial_Summary.pdf, how many active creators and total Q3 watch hours did the Partner tier have, and what was its share of total watch hours?",
+      "expected_route": "documents",
+      "actual_route": "documents",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "Q3_2026_Financial_Summary.pdf#p2",
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "Q1_2026_Town_Hall_Minutes.pdf#p1"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 34919.4,
+      "answer_preview": "## Executive summary\nBased on the financial summary report for Q3 2026, the Partner tier accounted for 31 active creators and a total of 786,797 Q3 watch hours, representing 68.99% of total platform watch hours [DOC-1].\n\n## Key findings\n* **Active Creators in Partner Tier:** 31 [DOC-1]\n* **Total Q3 Watch Hours for Partner Tier:** 786,797 [DOC-1]\n* **Share of Total Watch Hours:** 68.99% [DOC-1]\n* *"
+    },
+    {
+      "id": "Q03",
+      "category": "documents",
+      "question": "What is the statutory user notification deadline for a SEV-1 breach in Data_Breach_Response_Playbook.pdf, and who must co-sign any temporary security exception?",
+      "expected_route": "documents",
+      "actual_route": "documents",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "Data_Breach_Response_Playbook.pdf#p1",
+        "PR_Crisis_Communication_Template.docx",
+        "Data_Breach_Response_Playbook.pdf#p1",
+        "Data_Breach_Response_Playbook.pdf#p1",
+        "Data_Breach_Response_Playbook.pdf#p2"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": 0.3333333333333333,
+      "missing_facts": [
+        "EMP-002",
+        "EMP-050"
+      ],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 6960.9,
+      "answer_preview": "## Executive summary\nBased on the retrieved document evidence, the statutory user notification deadline for a SEV-1 breach in *Data_Breach_Response_Playbook.pdf* is a strict 2 hours from the time of incident detection (`detected_at`). Regarding temporary security exceptions, the provided document excerpts detail the incident severity classifications, notification windows, and roles involved in inc"
+    },
+    {
+      "id": "Q04",
+      "category": "documents",
+      "question": "According to Cloud_Configuration_Standard.pdf, which WireGuard VPN subnet are administrative AWS/Terraform CLI sessions restricted to, and where are S3 access logs written?",
+      "expected_route": "documents",
+      "actual_route": "documents",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "Information_Security_Onboarding_Guide.pdf#p3",
+        "Cloud_Configuration_Standard.pdf#p3",
+        "Information_Security_Onboarding_Guide.pdf#p3",
+        "Cloud_Configuration_Standard.pdf#p1",
+        "Cloud_Configuration_Standard.pdf#p3"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": 0.5,
+      "missing_facts": [
+        "cloud_acl_audit.json"
+      ],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 6859.2,
+      "answer_preview": "## Executive summary\nBased on the retrieved document excerpts from `Cloud_Configuration_Standard.pdf`, administrative AWS and Terraform CLI sessions are restricted to the WireGuard VPN subnet `10.42.0.0/16`. Regarding where S3 access logs are written, the provided document chunks do not contain information specifying the destination log location or bucket for S3 access logs.\n\n## Key findings\n- **W"
+    },
+    {
+      "id": "Q05",
+      "category": "documents",
+      "question": "In Incident_Postmortem_2026_008_CDN.pdf, what were the peak origin shield egress bandwidth and peak 1080p60 viewer rebuffer rate during INC-2026-008?",
+      "expected_route": "documents",
+      "actual_route": "documents",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "Incident_Postmortem_2026_008_CDN.pdf#p2",
+        "Incident_Postmortem_2026_008_CDN.pdf#p2",
+        "Incident_Postmortem_2026_008_CDN.pdf#p1",
+        "Incident_Postmortem_2026_008_CDN.pdf#p1",
+        "Incident_Postmortem_2026_008_CDN.pdf#p1"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 7578.3,
+      "answer_preview": "## Executive summary\nDuring incident INC-2026-008, a CDN edge cache-hit ratio drop in the Mumbai POP caused a spike in origin shield fetches and degraded streaming metrics for Indian viewers. Based on the engineering postmortem document, the peak origin shield egress bandwidth reached 29.8 Gbps, and the peak 1080p60 viewer rebuffer rate reached 14.1% during peak degradation at 11:25Z [DOC-1].\n\n## "
+    },
+    {
+      "id": "Q06",
+      "category": "documents",
+      "question": "What does Creator_Onboarding_Checklist.docx say happens if OCR flags a document mismatch and kyc_status stays PENDING?",
+      "expected_route": "documents",
+      "actual_route": "documents",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [
+        "Creator_Onboarding_Checklist.docx",
+        "Creator_Onboarding_Checklist.docx",
+        "Creator_Onboarding_Checklist.docx",
+        "Creator_Onboarding_Checklist.docx",
+        "Creator_Onboarding_Checklist.docx"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 6049.8,
+      "answer_preview": "## Executive summary\nAccording to `Creator_Onboarding_Checklist.docx`, if Finance's OCR pipeline flags a document mismatch or rejects a blurry scan and `kyc_status` stays `PENDING`, specific operational holds and remediation steps are triggered. The creator remains in a pending state within the database (`mwi_enterprise.db`), and strict payout restrictions are enforced [DOC-4].\n\n## Key findings\n- "
+    },
+    {
+      "id": "Q07",
+      "category": "sql",
+      "question": "How many creators are in each creator tier (Partner, Affiliate, Standard) in the creators table?",
+      "expected_route": "sql",
+      "actual_route": "sql",
+      "route_match": true,
+      "expected_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "query_business_database": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [],
+      "sql_table_recall": 1.0,
+      "sql_executed": "SELECT tier, COUNT(*) AS creator_count FROM biz.creators GROUP BY tier ORDER BY creator_count DESC",
+      "sql_row_count": 3,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 9309.2,
+      "answer_preview": "## Executive summary\nBased on the SQL query results from the `biz.creators` table, there are a total of 120 creators distributed across three tiers. The Affiliate tier has the highest number of creators (49), followed by the Standard tier (40), and the Partner tier has the fewest (31).\n\n## Key findings\n- The `biz.creators` table contains data for three distinct creator tiers: Affiliate, Standard, "
+    },
+    {
+      "id": "Q08",
+      "category": "sql",
+      "question": "How many payouts have status PAID in the payouts table, and what are their total gross_inr and net_inr sums?",
+      "expected_route": "sql",
+      "actual_route": "both",
+      "route_match": false,
+      "expected_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": false,
+      "tool_status": {
+        "classify_query": "fallback",
+        "search_documents": "ok",
+        "query_business_database": "error",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3",
+        "Payment_Gateway_Integration_Spec.pdf#p1",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3"
+      ],
+      "sql_table_recall": 0.0,
+      "sql_executed": null,
+      "sql_row_count": 0,
+      "fact_recall": 0.0,
+      "missing_facts": [
+        "233",
+        "24,361,000",
+        "16,523,700"
+      ],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [
+        "Query classification failed (Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 17.189236953s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '17s'}]}}); used fallback routing.",
+        "SQL query error: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 14.479165208s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '14s'}]}}",
+        "Final answer synthesis failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 13.034936795s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '13s'}]}}"
+      ],
+      "model_used": null,
+      "latency_ms": 4946.4,
+      "answer_preview": "## Executive summary\nUnable to invoke Gemini synthesis for 'How many payouts have status PAID in the payouts table, and what are their total gross_inr and net_inr sums?'. Below is the deterministic summary from collected tools.\n\n## Key findings\n- Retrieved 5 document chunk(s) from: MWI_Creator_Monetization_Policy_v4.pdf, Payment_Gateway_Integration_Spec.pdf, Q3_2026_Financial_Summary.pdf.\n\n## Supp"
+    },
+    {
+      "id": "Q09",
+      "category": "sql",
+      "question": "Which talent agency in the agencies table has the highest commission_pct, and what is its agency_id and commission percentage?",
+      "expected_route": "sql",
+      "actual_route": "both",
+      "route_match": false,
+      "expected_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": false,
+      "tool_status": {
+        "classify_query": "fallback",
+        "search_documents": "ok",
+        "query_business_database": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [
+        "support_escalation_contacts.txt",
+        "internal_glossary_and_acronyms.md",
+        "Q3_2026_Financial_Summary.pdf#p2",
+        "Trust_and_Safety_Anti_Fraud_Policy.pdf#p2",
+        "Talent_Agency_Partnership_Agreement_Template.docx"
+      ],
+      "sql_table_recall": 1.0,
+      "sql_executed": "SELECT name, agency_id, commission_pct FROM biz.agencies ORDER BY commission_pct DESC LIMIT 1",
+      "sql_row_count": 1,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [
+        "Query classification failed (Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 11.623143509s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '11s'}]}}); used fallback routing."
+      ],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 9899.6,
+      "answer_preview": "## Executive summary\nBased on both the database query and the financial summary document, the talent agency with the highest commission percentage is Vanguard Creator Management. Its agency ID is **AG-04** and its commission percentage is **18.0%** (or 18%).\n\n## Key findings\n* **Agency Name:** Vanguard Creator Management [SQL-1, DOC-3]\n* **Agency ID:** AG-04 [SQL-1, DOC-3]\n* **Commission Percentag"
+    },
+    {
+      "id": "Q10",
+      "category": "sql",
+      "question": "Which incident in the incidents table has severity SEV-1, what is its title, and who is the owner_id?",
+      "expected_route": "sql",
+      "actual_route": "sql",
+      "route_match": true,
+      "expected_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "query_business_database": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [],
+      "sql_table_recall": 1.0,
+      "sql_executed": "SELECT incident_id, title, owner_id FROM biz.incidents WHERE severity = 'SEV-1'",
+      "sql_row_count": 1,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 10343.3,
+      "answer_preview": "## Executive summary\nBased on the SQL database query execution, there is one incident with a severity of SEV-1. The incident ID is `INC-2026-019`, titled \"Staging Bucket PII & SDK Exposure\", and is owned by `EMP-015`.\n\n## Key findings\n* One incident in the `biz.incidents` table has a severity level\n of SEV-1.\n* The incident identifier is `INC-2026-019`.\n* The title of the incident is \"Staging Buck"
+    },
+    {
+      "id": "Q11",
+      "category": "sql",
+      "question": "What is the breakdown of dmca_strikes by status in the database?",
+      "expected_route": "sql",
+      "actual_route": "sql",
+      "route_match": true,
+      "expected_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "query_business_database": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [],
+      "sql_table_recall": 1.0,
+      "sql_executed": "SELECT status, COUNT(*) AS strike_count FROM biz.dmca_strikes GROUP BY status",
+      "sql_row_count": 3,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 8396.2,
+      "answer_preview": "## Executive summary\nBased on the database records retrieved from `biz.dmca_strikes`, there are a total of 25 DMCA strikes categorized across three distinct statuses: ACTIVE, RESOLVED, and APPEALED [SQL-1]. The breakdown shows that 'ACTIVE' holds the highest number of strikes, followed by 'RESOLVED' and 'APPEALED' [SQL-1].\n\n## Key findings\n- There are 13 strikes with the status 'ACTIVE' [SQL-1].\n-"
+    },
+    {
+      "id": "Q12",
+      "category": "sql",
+      "question": "How many total records exist in the fraud_overrides table?",
+      "expected_route": "sql",
+      "actual_route": "sql",
+      "route_match": true,
+      "expected_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "query_business_database": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [],
+      "sql_table_recall": 1.0,
+      "sql_executed": "SELECT count(*) FROM biz.fraud_overrides",
+      "sql_row_count": 1,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 8361.7,
+      "answer_preview": "## Executive summary\nBased on the SQL query execution, there are a total of 15 records in the `biz.fraud_overrides` table.\n\n## Key findings\n- The SQL query `SELECT count(*) FROM biz.fraud_overrides` returned a single row indicating a count of 15 [SQL-1].\n\n## Supporting evidence\n- [SQL-1] Executed SQL query `SELECT count(*) FROM biz.fraud_overrides` returned 1 row with a value of `15`.\n\n## Source r"
+    },
+    {
+      "id": "Q13",
+      "category": "both",
+      "question": "Check payout PAY-8801 in the database (creator handle, kyc_status, gross_inr, net_inr, approver) and evaluate whether it complied with MWI_Creator_Monetization_Policy_v4.pdf.",
+      "expected_route": "both",
+      "actual_route": "both",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "query_business_database": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "MWI_Creator_Monetization_Policy_v4.pdf#p1",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p1",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p1",
+        "Partner_Contract_Guidelines.docx",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p2"
+      ],
+      "sql_table_recall": 0.5,
+      "sql_executed": "SELECT payout_id, creator_id, gross_inr, platform_fee_inr, net_inr, status, approved_by, paid_at FROM biz.payouts WHERE payout_id = 'PAY-8801'",
+      "sql_row_count": 1,
+      "fact_recall": 0.6666666666666666,
+      "missing_facts": [
+        "AetherStream",
+        "PENDING"
+      ],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 12182.5,
+      "answer_preview": "## Executive summary\nBased on a direct evaluation of database records and the *MWI_Creator_Monetization_Policy_v4.pdf*, payout PAY-8801 shows a direct conflict between its platform fee calculations and the stated percentage structure in the policy, as well as a discrepancy regarding who approved the transaction versus who owns the policy. \n\n## Key findings\n* **Payout Details (SQL):** Payout ID `PA"
+    },
+    {
+      "id": "Q14",
+      "category": "both",
+      "question": "Compare the Partner tier creator count and total Q3 watch hours reported in Q3_2026_Financial_Summary.pdf against the Partner tier count and SUM(watch_hours_q3) in the creators table.",
+      "expected_route": "both",
+      "actual_route": "both",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "fallback",
+        "search_documents": "ok",
+        "query_business_database": "error",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "Q3_2026_Financial_Summary.pdf#p2",
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "PR_Crisis_Communication_Template.docx",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3"
+      ],
+      "sql_table_recall": 0.0,
+      "sql_executed": null,
+      "sql_row_count": 0,
+      "fact_recall": 0.0,
+      "missing_facts": [
+        "31",
+        "786,797"
+      ],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [
+        "Query classification failed (Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 22.673712s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '22s'}]}}); used fallback routing.",
+        "SQL query error: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 20.302007887s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '20s'}]}}",
+        "Final answer synthesis failed: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 18.135083727s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '18s'}]}}"
+      ],
+      "model_used": null,
+      "latency_ms": 5770.2,
+      "answer_preview": "## Executive summary\nUnable to invoke Gemini synthesis for 'Compare the Partner tier creator count and total Q3 watch hours reported in Q3_2026_Financial_Summary.pdf against the Partner tier count and SUM(watch_hours_q3) in the creators table.'. Below is the deterministic summary from collected tools.\n\n## Key findings\n- Retrieved 5 document chunk(s) from: MWI_Creator_Monetization_Policy_v4.pdf, PR"
+    },
+    {
+      "id": "Q15",
+      "category": "both",
+      "question": "Check INC-2026-019 detected_at and notified_at timestamps in the incidents table and compare them against the 2-hour notification mandate in Data_Breach_Response_Playbook.pdf.",
+      "expected_route": "both",
+      "actual_route": "both",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "fallback",
+        "search_documents": "ok",
+        "query_business_database": "error",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "Data_Breach_Response_Playbook.pdf#p1",
+        "sre_oncall_runbook.md",
+        "Data_Breach_Response_Playbook.pdf#p3",
+        "Data_Breach_Response_Playbook.pdf#p2",
+        "support_escalation_contacts.txt"
+      ],
+      "sql_table_recall": 0.0,
+      "sql_executed": null,
+      "sql_row_count": 0,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [
+        "Query classification failed (Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 17.118357589s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '17s'}]}}); used fallback routing.",
+        "SQL query error: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 15.281798965s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '15s'}]}}"
+      ],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 7271.6,
+      "answer_preview": "## Executive summary\nBased on the available evidence, it is currently impossible to check the `detected_at` and `notified_at` timestamps for incident INC-2026-019 because the SQL database tool failed due to a rate limit / quota exhaustion error (`RESOURCE_EXHAUSTED`). However, the documentation clearly specifies a non-negotiable 2-hour notification mandate for SEV-1 data breaches, measured from `d"
+    },
+    {
+      "id": "Q16",
+      "category": "both",
+      "question": "Are there any creators with kyc_status = 'REJECTED' in the creators table who received PAID payouts in payouts, and how does that compare to MWI_Creator_Monetization_Policy_v4.pdf?",
+      "expected_route": "both",
+      "actual_route": "both",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "fallback",
+        "search_documents": "ok",
+        "query_business_database": "error",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3",
+        "Creator_Onboarding_Checklist.docx",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p2",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3",
+        "MWI_Creator_Monetization_Policy_v4.pdf#p3"
+      ],
+      "sql_table_recall": 0.0,
+      "sql_executed": null,
+      "sql_row_count": 0,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [
+        "Query classification failed (Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 8.797091134s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '8s'}]}}); used fallback routing.",
+        "SQL query error: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 6.953285302s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.5-flash-lite'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '6s'}]}}"
+      ],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 7577.3,
+      "answer_preview": "## Executive summary\nBased on the supplied evidence, it is currently impossible to determine whether there are creators with `kyc_status = 'REJECTED'` in the creators table who received `PAID` payouts in the payouts table. This is because the SQL database query tool failed due to a rate limit / resource exhaustion error (`RESOURCE_EXHAUSTED`). Consequently, no direct database observations are avai"
+    },
+    {
+      "id": "Q17",
+      "category": "both",
+      "question": "Which incidents in the incidents table are owned by EMP-015, and what does Incident_Postmortem_2026_008_CDN.pdf record about EMP-015's role?",
+      "expected_route": "both",
+      "actual_route": "both",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "query_business_database": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": 1.0,
+      "doc_page_hit": true,
+      "retrieved_doc_refs": [
+        "Incident_Postmortem_2026_008_CDN.pdf#p2",
+        "Incident_Postmortem_2026_008_CDN.pdf#p1",
+        "Incident_Postmortem_2026_008_CDN.pdf#p1",
+        "Incident_Postmortem_2026_012_Chat.pdf#p2",
+        "Incident_Postmortem_2026_008_CDN.pdf#p2"
+      ],
+      "sql_table_recall": 1.0,
+      "sql_executed": "SELECT incident_id, title, severity, detected_at, notified_at, owner_id FROM biz.incidents WHERE owner_id = 'EMP-015'",
+      "sql_row_count": 4,
+      "fact_recall": 1.0,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 14577.4,
+      "answer_preview": "## Executive summary\nBased on the SQL database results and the supplied incident postmortem document, Kabir Deshmukh (EMP-015) is recorded as the owner of four specific incidents in the `biz.incidents` table: `INC-2026-008`, `INC-2026-015`, `INC-2026-019`, and `INC-2026-020`. Regarding `Incident_Postmortem_2026_008_CDN.pdf`, EMP-015's role is documented as the Incident Owner and On-Call SRE Lead f"
+    },
+    {
+      "id": "Q18",
+      "category": "direct",
+      "question": "Hello, what can you help me with?",
+      "expected_route": "direct",
+      "actual_route": "direct",
+      "route_match": true,
+      "expected_tools": [],
+      "actual_tools": [],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": null,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 4365.2,
+      "answer_preview": "Hello! I can help you analyze business data, answer questions about your reports, generate SQL queries, visualize trends, and provide insights to support your decision-making. \n\nWhat data or business question can I help you with today?"
+    },
+    {
+      "id": "Q19",
+      "category": "direct",
+      "question": "Thanks for your help!",
+      "expected_route": "direct",
+      "actual_route": "direct",
+      "route_match": true,
+      "expected_tools": [],
+      "actual_tools": [],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": null,
+      "missing_facts": [],
+      "abstention_ok": null,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 4301.1,
+      "answer_preview": "You're very welcome! Let me know if you need help with anything else."
+    },
+    {
+      "id": "Q20",
+      "category": "missing_evidence",
+      "question": "What were Media Wave Interactive's Q1 2024 European retail store sales according to the documents?",
+      "expected_route": "documents",
+      "actual_route": "documents",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [
+        "Q3_2026_Financial_Summary.pdf#p1",
+        "Q3_2026_Financial_Summary.pdf#p3",
+        "Q1_2026_Town_Hall_Minutes.pdf#p1",
+        "WebRTC_Low_Latency_SDK_Overview.pdf#p1",
+        "Q3_2026_Financial_Summary.pdf#p2"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": null,
+      "fact_recall": null,
+      "missing_facts": [],
+      "abstention_ok": true,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 6759.7,
+      "answer_preview": "## Executive summary\nBased on the retrieved document evidence, there are no mentions or data regarding Media Wave Interactive's Q1 2024 European retail store sales. The provided documents focus on Q3 2026 financial summaries, creator payouts, and technical overviews from 2026.\n\n## Key findings\n- The available documents contain zero information regarding retail store sales, European markets, or ope"
+    },
+    {
+      "id": "Q21",
+      "category": "missing_evidence",
+      "question": "Which creator received a payout in Bitcoin from our Tokyo branch in the payouts table?",
+      "expected_route": "sql",
+      "actual_route": "sql",
+      "route_match": true,
+      "expected_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "query_business_database": "cannot_answer",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [],
+      "sql_table_recall": 0.0,
+      "sql_executed": null,
+      "sql_row_count": 0,
+      "fact_recall": null,
+      "missing_facts": [],
+      "abstention_ok": true,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 7542.8,
+      "answer_preview": "## Executive summary\nBased on the provided database schema and execution results, it is currently impossible to determine which creator received a payout in Bitcoin from the Tokyo branch. The structured database query analysis indicates that the schema lacks the necessary columns or data points regarding payment methods (such as Bitcoin) and branch locations (such as Tokyo). Furthermore, no docume"
+    },
+    {
+      "id": "Q22",
+      "category": "missing_evidence",
+      "question": "What is MWI's employee crypto-stipend limit in Employee_Handbook_2026.pdf and how many crypto-stipend payouts are recorded in the database?",
+      "expected_route": "both",
+      "actual_route": "both",
+      "route_match": true,
+      "expected_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "actual_tools": [
+        "search_documents",
+        "query_business_database",
+        "analyze_evidence"
+      ],
+      "tools_match": true,
+      "tool_status": {
+        "classify_query": "ok",
+        "search_documents": "ok",
+        "query_business_database": "error",
+        "analyze_evidence": "ok"
+      },
+      "doc_source_recall": null,
+      "doc_page_hit": null,
+      "retrieved_doc_refs": [
+        "Employee_Handbook_2026.pdf#p2",
+        "Employee_Handbook_2026.pdf#p1",
+        "Employee_Handbook_2026.pdf#p2",
+        "Employee_Handbook_2026.pdf#p3",
+        "Employee_Handbook_2026.pdf#p1"
+      ],
+      "sql_table_recall": null,
+      "sql_executed": null,
+      "sql_row_count": 0,
+      "fact_recall": null,
+      "missing_facts": [],
+      "abstention_ok": true,
+      "citation_valid": true,
+      "fabricated_citations": [],
+      "errors": [
+        "SQL query error: Error calling model 'gemini-3.5-flash-lite' (RESOURCE_EXHAUSTED): 429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-3.5-flash-lite, description: Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 20.753114743s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per minute limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.5-flash-lite', 'location': 'global'}, 'quotaValue': '15'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '20s'}]}}"
+      ],
+      "model_used": "gemini-3.5-flash-lite",
+      "latency_ms": 8981.8,
+      "answer_preview": "## Executive summary\nBased on the retrieved document excerpts from `Employee_Handbook_2026.pdf`, there is no mention of an employee crypto-stipend limit. Furthermore, the database query tool failed due to a rate-limit error (HTTP 429 RESOURCE_EXHAUSTED), preventing any retrieval of recorded crypto-stipend payouts from the database.\n\n## Key findings\n- **Crypto-stipend limit in document:** Direct ob"
+    }
+  ]
+}
