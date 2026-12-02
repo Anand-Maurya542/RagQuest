@@ -2637,6 +2637,7 @@ def run_business_investigation(
     vector_store=None,
     max_iterations: int = 5,
     enable_rate_limit_sleep: bool = True,
+    progress_callback=None,
     **graph_kwargs,
 ) -> InvestigationState:
     """Run the Milestone 5 iterative LangGraph business investigation workflow."""
@@ -2692,4 +2693,14 @@ def run_business_investigation(
         "errors": [],
         "model_used": None,
     }
-    return app.invoke(initial_state)
+    if progress_callback is None:
+        return app.invoke(initial_state)
+
+    merged: dict = dict(initial_state)
+    for update in app.stream(initial_state, stream_mode="updates"):
+        if isinstance(update, dict):
+            for node_name, delta in update.items():
+                if isinstance(delta, dict):
+                    merged.update(delta)
+                progress_callback(node_name, merged)
+    return merged  # type: ignore[return-value]

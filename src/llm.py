@@ -40,14 +40,21 @@ def is_transient_capacity_error(exc: Exception) -> bool:
     return any(marker in msg for marker in _TRANSIENT_ERROR_MARKERS)
 
 
-def build_chat_model(settings: Settings, model_name: str | None = None) -> ChatGoogleGenerativeAI:
+def build_chat_model(
+    settings: Settings,
+    model_name: str | None = None,
+    temperature: float | None = None,
+) -> ChatGoogleGenerativeAI:
     """Create a Gemini chat model client for the primary or fallback model."""
-    return ChatGoogleGenerativeAI(
-        model=model_name or settings.chat_model,
-        api_key=settings.gemini_api_key,
-        max_retries=1,
-        timeout=30,
-    )
+    kwargs = {
+        "model": model_name or settings.chat_model,
+        "api_key": settings.gemini_api_key,
+        "max_retries": 1,
+        "timeout": 30,
+    }
+    if temperature is not None:
+        kwargs["temperature"] = temperature
+    return ChatGoogleGenerativeAI(**kwargs)
 
 
 def invoke_with_fallback(

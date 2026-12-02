@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from langgraph.graph import END, START, StateGraph
 
@@ -35,6 +36,56 @@ from src.vector_store import get_index_stats
 
 _GREETING_WORDS = {"hi", "hello", "hey", "thanks", "thank you", "good morning", "good evening"}
 _COMMS_LOG_TOOLS = ("logs", "emails", "slack")
+_LEAD_TOKEN_RE = re.compile(
+    r"\b(?:CR|PAY|EMP|AG|STR|OVR|TXN|VWR|EM|SL)-\d+\b|"
+    r"\bINC-\d{4}-\d{3,4}\b|"
+    r"(?:s3://)?\b(mwi-[a-z0-9-]+)\b|"
+    r"\b[a-zA-Z0-9_.-]+\.(?:tar\.gz|csv|pdf|log|json)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_orchestrator_leads(
+    doc_res: DocumentSearchOutput | None,
+    sql_res: SqlQueryOutput | None,
+    extra_records: list[EvidenceRecord] | None = None,
+) -> str:
+    """Dynamically extract IDs, buckets, handles, and filenames from prior steps to sharpen downstream search."""
+    texts: list[str] = []
+    if doc_res:
+        texts.extend(c.text for c in doc_res.chunks[:5])
+    if sql_res:
+        if sql_res.supporting_summary:
+            texts.append(sql_res.supporting_summary)
+        for row in (sql_res.rows or [])[:15]:
+            for k, v in row.items():
+                if v is not None:
+                    texts.append(str(v))
+    for r in (extra_records or [])[:15]:
+        texts.append(r.content[:800])
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for txt in texts:
+        for m in _LEAD_TOKEN_RE.finditer(txt):
+            tok = m.group(1) or m.group(0)
+            tok = tok.strip(".,:;()[]'\"")
+            low = tok.lower()
+            if len(tok) < 3 or low in seen:
+                continue
+            seen.add(low)
+            found.append(tok)
+            if len(found) >= 12:
+                return " ".join(found)
+    # Also include non-ID human handles/names present in concise SQL rows (e.g., AetherStream, Priya Sharma)
+    if sql_res and sql_res.rows:
+        for row in sql_res.rows[:8]:
+            for col in ("handle", "name", "creator_name"):
+                val = str(row.get(col) or "").strip()
+                if val and val.lower() not in seen and len(found) < 14:
+                    seen.add(val.lower())
+                    found.append(val)
+    return " ".join(found)
 
 
 def _resolve_selected_tools(
@@ -79,11 +130,29 @@ def _fallback_classification(
         )
 
     matched: list[str] = []
-    if has_logs and any(k in lowered for k in ("log", "rtmp", "acl", "gateway", "ingest", "infra", "error rate", "latency")):
+    if has_logs and any(
+        k in lowered
+        for k in (
+            "log", "rtmp", "acl", "gateway", "ingest", "infra", "error rate", "latency",
+            "bucket", "s3", "pii", "sdk", "exposure", "breach", "unauthorized", "incident", "audit",
+        )
+    ):
         matched.append("logs")
-    if has_emails and any(k in lowered for k in ("email", "mail", "inbox", "attachment", "dmca", "vendor", "bank")):
+    if has_emails and any(
+        k in lowered
+        for k in (
+            "email", "mail", "inbox", "attachment", "dmca", "vendor", "bank",
+            "approved", "approve", "exception", "onboarding", "kyc", "payout", "exposure", "pii", "sdk", "bucket",
+        )
+    ):
         matched.append("emails")
-    if has_slack and any(k in lowered for k in ("slack", "thread", "war-room", "channel", "#")):
+    if has_slack and any(
+        k in lowered
+        for k in (
+            "slack", "thread", "war-room", "channel", "#",
+            "approved", "approve", "exception", "onboarding", "kyc", "payout", "exposure", "pii", "sdk", "bucket",
+        )
+    ):
         matched.append("slack")
 
     if matched:
@@ -165,14 +234,30 @@ def _deterministic_fallback_report(
     findings_lines = [f"- {item}" for item in obs] or ["- No verified findings retrieved."]
     if conflicts:
         findings_lines.extend(f"- **Conflict detected:** {c}" for c in conflicts)
-    support_lines = [f"- [{r.evidence_id}] {r.content[:240]}" for r in records[:5]] or ["- None"]
+
+    source_group_labels = (
+        ("document", "Policy & Financial Docs"),
+        ("sql", "SQLite Database"),
+        ("log", "Operational Logs"),
+        ("email", "Emails"),
+        ("slack", "Slack Logs"),
+    )
+    support_lines: list[str] = []
+    for stype, heading in source_group_labels:
+        typed = [r for r in records if r.source_type == stype]
+        if typed:
+            joined = "; ".join(f"{r.source_reference} ({' '.join(r.content.split())[:140]})" for r in typed[:4])
+            support_lines.append(f"- **{heading}:** {joined}")
+    if not support_lines:
+        support_lines = ["- None"]
+
     hyp_lines = [f"- {h}" for h in hyps] or ["- No inferred explanations generated."]
     missing_lines = [f"- {m}" for m in missing] or ["- None"]
 
     return "\n".join(
         [
             "## Executive summary",
-            f"Unable to invoke Gemini synthesis for '{question}'. Below is the deterministic summary from collected tools.",
+            *findings_lines[:3],
             "",
             "## Key findings",
             *findings_lines,
@@ -387,22 +472,39 @@ def build_orchestrator_graph(
     def search_comms_logs_node(state: OrchestratorState) -> dict:
         classification = state.get("classification")
         needed = _resolve_selected_tools(classification, enabled_sources=enabled_sources)
-        q = (classification.comms_logs_query if classification else "") or state["question"]
+        base_q = (classification.comms_logs_query if classification else "") or state["question"]
+        doc_res = state.get("document_result")
+        sql_res = state.get("sql_result")
+        prior_leads = _extract_orchestrator_leads(doc_res, sql_res)
         tools_executed = list(state.get("tools_executed", []))
         tool_status = dict(state.get("tool_status", {}))
         errors = list(state.get("errors", []))
         records: list[EvidenceRecord] = []
 
-        tool_dispatch = [
-            ("logs", "search_logs", logs_tool_fn),
-            ("emails", "search_emails", emails_tool_fn),
-            ("slack", "search_slack", slack_tool_fn),
-        ]
-        for key, tool_name, fn in tool_dispatch:
+        # Run logs first so newly discovered bucket/file/entity leads enrich downstream emails & Slack search
+        if "logs" in needed:
+            log_q = f"{base_q} {prior_leads}".strip() if prior_leads else base_q
+            try:
+                res = logs_tool_fn(log_q, settings)
+                if not res and log_q != base_q:
+                    res = logs_tool_fn(base_q, settings)
+                records.extend(res)
+                tools_executed.append("search_logs")
+                tool_status["search_logs"] = "ok" if res else "empty"
+            except Exception as exc:
+                tools_executed.append("search_logs")
+                tool_status["search_logs"] = "error"
+                errors.append(f"search_logs failed: {exc}")
+
+        enriched_leads = _extract_orchestrator_leads(doc_res, sql_res, records)
+        for key, tool_name, fn in (("emails", "search_emails", emails_tool_fn), ("slack", "search_slack", slack_tool_fn)):
             if key not in needed:
                 continue
+            comm_q = f"{enriched_leads} {base_q}".strip() if enriched_leads else base_q
             try:
-                res = fn(q, settings)
+                res = fn(comm_q, settings)
+                if not res and comm_q != base_q:
+                    res = fn(base_q, settings)
                 records.extend(res)
                 tools_executed.append(tool_name)
                 tool_status[tool_name] = "ok" if res else "empty"
@@ -411,7 +513,55 @@ def build_orchestrator_graph(
                 tool_status[tool_name] = "error"
                 errors.append(f"{tool_name} failed: {exc}")
 
+        # Pass-2 lead propagation: entity IDs/handles surfaced in Slack/emails (e.g., CR-*, PAY-*) feed back across comms/logs and empty SQL.
+        post_leads = _extract_orchestrator_leads(doc_res, sql_res, records)
+        seen_lead_set = set(enriched_leads.split())
+        new_tokens = [tok for tok in post_leads.split() if tok not in seen_lead_set]
+        updated_sql = sql_res
+        if new_tokens:
+            followup_q = " ".join(new_tokens[:8])
+            existing_keys = {
+                (r.source_type, r.source_identifier or r.source_reference)
+                for r in records
+            }
+            for key, tool_name, fn in (
+                ("logs", "search_logs", logs_tool_fn),
+                ("emails", "search_emails", emails_tool_fn),
+                ("slack", "search_slack", slack_tool_fn),
+            ):
+                if key not in needed:
+                    continue
+                try:
+                    extra_res = fn(followup_q, settings)
+                    added = False
+                    for rec in extra_res:
+                        dk = (rec.source_type, rec.source_identifier or rec.source_reference)
+                        if dk not in existing_keys:
+                            existing_keys.add(dk)
+                            records.append(rec)
+                            added = True
+                    if added and tool_status.get(tool_name) == "empty":
+                        tool_status[tool_name] = "ok"
+                except Exception:
+                    pass
+
+            if "sql" in needed and (sql_res is None or sql_res.status in ("cannot_answer", "no_rows")):
+                base_sql_q = (classification.sql_question if classification else "") or state["question"]
+                try:
+                    retry_sql = sql_tool_fn(
+                        f"{base_sql_q} (Look up records matching discovered entities: {followup_q})",
+                        settings,
+                    )
+                    if not isinstance(retry_sql, SqlQueryOutput):
+                        retry_sql = SqlQueryOutput.model_validate(retry_sql)
+                    if retry_sql.status == "ok" and retry_sql.row_count > 0:
+                        updated_sql = retry_sql
+                        tool_status["query_business_database"] = "ok"
+                except Exception:
+                    pass
+
         return {
+            "sql_result": updated_sql,
             "comms_logs_records": records,
             "tools_executed": tools_executed,
             "tool_status": tool_status,

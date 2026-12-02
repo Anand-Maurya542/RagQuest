@@ -221,7 +221,30 @@ def search_logs_data(
                 )
 
     matches.sort(key=lambda pair: (-pair[0], str(pair[1].get("timestamp_utc") or ""), pair[1]["file"], pair[1]["line_number"]))
-    return [item for _, item in matches[:limit]]
+    if len(matches) <= limit:
+        return [item for _, item in matches]
+
+    # Diversify top results so repetitive lines (e.g., identical GET_OBJECT spikes) do not crowd out distinct events.
+    selected: list[dict] = []
+    overflow: list[dict] = []
+    sig_counts: dict[tuple[str, str, str, str], int] = {}
+    for _, item in matches:
+        meta = item.get("metadata") or {}
+        sig = (
+            str(item.get("file") or ""),
+            str(item.get("event_type") or ""),
+            str(meta.get("resource") or ""),
+            str(meta.get("actor_ip") or ""),
+        )
+        cnt = sig_counts.get(sig, 0)
+        if cnt < 3 and len(selected) < limit:
+            selected.append(item)
+            sig_counts[sig] = cnt + 1
+        else:
+            overflow.append(item)
+    if len(selected) < limit:
+        selected.extend(overflow[: limit - len(selected)])
+    return selected
 
 
 def search_emails_data(

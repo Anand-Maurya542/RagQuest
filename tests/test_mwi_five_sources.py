@@ -14,7 +14,7 @@ from src.config import Settings
 from src.evidence_analysis import analyze_evidence, build_evidence_records
 from src.investigation_graph import run_business_investigation
 from src.models import EvidenceItem, RagResponse
-from src.orchestrator import run_orchestrator
+from src.orchestrator import _deterministic_fallback_report, _extract_orchestrator_leads, run_orchestrator
 from src.orchestrator_schemas import (
     DocumentChunkRecord,
     DocumentSearchOutput,
@@ -454,3 +454,149 @@ def test_investigation_workflow_builds_chronological_utc_timeline_and_honors_ena
         res["utc_timeline"],
         key=lambda x: (x["timestamp_utc"], x["source_type"], x["evidence_id"]),
     )
+
+
+def test_extract_orchestrator_leads_discovers_ids_buckets_files_and_names():
+    doc_res = DocumentSearchOutput(
+        status="ok",
+        query="q",
+        chunks=[
+            DocumentChunkRecord(
+                chunk_id="1",
+                source="Policy.pdf",
+                file_type="pdf",
+                page=2,
+                chunk_index=0,
+                score=0.81,
+                text=(
+                    "See Section 4.2 of Cloud_Configuration_Standard.pdf for CR-999 and OVR-200. "
+                    "Referenced bucket s3://mwi-test-bucket-99/archive_v1.tar.gz"
+                ),
+            )
+        ],
+    )
+    sql_res = SqlQueryOutput(
+        status="ok",
+        question="q",
+        sql="SELECT creator_id, handle FROM creators",
+        columns=["creator_id", "handle"],
+        rows=[{"creator_id": "CR-999", "handle": "NorthStar"}],
+        row_count=1,
+        supporting_summary="Found CR-999",
+    )
+    log_recs = [
+        EvidenceRecord(
+            evidence_id="LOG-1",
+            source_type="log",
+            source_name="Logs",
+            source_identifier="cloud_acl_audit.json:100",
+            source_reference="[LOG: cloud_acl_audit.json:100]",
+            content="ACL change by EMP-777 on mwi-test-bucket-99 exposing ledger_99.csv",
+            relevance=0.9,
+        )
+    ]
+
+    leads = _extract_orchestrator_leads(doc_res, sql_res, log_recs)
+    for expected in ("CR-999", "OVR-200", "EMP-777", "mwi-test-bucket-99", "archive_v1.tar.gz", "ledger_99.csv", "NorthStar"):
+        assert expected in leads
+
+
+def test_orchestrator_propagates_log_leads_into_emails_and_slack_and_groups_fallback_evidence():
+    settings = _settings_with_repo_data()
+    seen_queries: dict[str, str] = {}
+
+    def fake_logs(q, _s):
+        seen_queries["logs"] = q
+        return [
+            EvidenceRecord(
+                evidence_id="LOG-1",
+                source_type="log",
+                source_name="Logs",
+                source_identifier="audit.log:42",
+                source_reference="[LOG: audit.log:42]",
+                content="Modified mwi-demo-bucket-77 containing sample_export.csv via EMP-888",
+                timestamp_utc="2026-11-10T14:22:18Z",
+                relevance=0.95,
+            )
+        ]
+
+    def fake_emails(q, _s):
+        seen_queries["emails"] = q
+        return [
+            EvidenceRecord(
+                evidence_id="EM-1",
+                source_type="email",
+                source_name="Emails",
+                source_identifier="EM-9001",
+                source_reference="[EMAIL: EM-9001]",
+                content="Exception approval from EMP-888 for bucket rollout",
+                timestamp_utc="2026-11-10T15:00:00Z",
+                relevance=0.88,
+            )
+        ]
+
+    def fake_slack(q, _s):
+        seen_queries["slack"] = q
+        return [
+            EvidenceRecord(
+                evidence_id="SL-1",
+                source_type="slack",
+                source_name="Slack",
+                source_identifier="SL-9002",
+                source_reference="[SLACK: SL-9002]",
+                content="Discussed sample_export.csv exposure in #secops",
+                timestamp_utc="2026-11-10T16:00:00Z",
+                relevance=0.86,
+            )
+        ]
+
+    class _FailSynthLLM:
+        def invoke(self, _messages):
+            raise RuntimeError("Force deterministic fallback report")
+
+    out = run_orchestrator(
+        "Which storage bucket leaked files and who approved it?",
+        settings,
+        classifier_llm=_FixedRouterLLM(
+            QueryClassification(
+                route="multi",
+                selected_tools=["logs", "emails", "slack"],
+                comms_logs_query="storage bucket leaked files",
+                analysis_goal="Find bucket, files, approver",
+                explanation="Multi-source check",
+            )
+        ),
+        synthesis_llm=_FailSynthLLM(),
+        logs_tool_fn=fake_logs,
+        emails_tool_fn=fake_emails,
+        slack_tool_fn=fake_slack,
+        list_tables_fn=lambda _s: [],
+        doc_stats_fn=lambda _s: {"document_count": 0},
+    )
+
+    assert "mwi-demo-bucket-77" in seen_queries["emails"]
+    assert "sample_export.csv" in seen_queries["emails"]
+    assert "EMP-888" in seen_queries["slack"]
+
+    report = out["final_response"]
+    for heading in (
+        "## Executive summary",
+        "## Key findings",
+        "## Supporting evidence",
+        "## Source references",
+        "## Possible explanations",
+        "## Limitations or missing evidence",
+    ):
+        assert heading in report
+    assert "- **Operational Logs:**" in report
+    assert "- **Emails:**" in report
+    assert "- **Slack Logs:**" in report
+
+    direct_fallback = _deterministic_fallback_report(
+        out["question"],
+        out["evidence_records"],
+        out["analysis"],
+        out["errors"],
+    )
+    assert "## Supporting evidence" in direct_fallback
+
