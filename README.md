@@ -7,7 +7,7 @@ A Streamlit-based, five-source RAG investigation assistant that answers business
 ## Key Features
 
 - **Five-source retrieval (`src/tools.py`, `src/orchestrator.py`, `src/chat_assistant.py`)**: Searches unstructured policy/postmortem documents (`pgvector`), relational business tables (`SQLite` read-only URI mode and PostgreSQL `biz` schema), operational/audit logs, emails + attachments, and Slack threads.
-- **Single-page chat workspace (`app.py`)**: Maintains scrollable conversation history in `st.session_state["messages"]`, supports multi-turn follow-up questions with recent history context (last 8 messages), and provides 5 clickable starter questions plus session-scoped **Recent chats** in the sidebar.
+- **Single-page chat workspace (`app.py`)**: Maintains scrollable conversation history in `st.session_state["messages"]`, supports multi-turn follow-up questions with recent history context (last 8 messages), supports inline document attachments via `st.chat_input` plus a collapsed **Upload documents** sidebar panel (`PDF`, `DOCX`, `TXT`, `MD`), and provides 5 clickable starter questions plus session-scoped **Recent chats** in the sidebar.
 - **Strict two-section answer format (`src/chat_assistant.py`)**: Separates direct **Answer** bullets from a collapsed **Supporting Evidence** expander (`Evidence · N source types`) separated by a visual divider.
 - **Precise, regex-verified citations**: Formats citations per source (`filename #pN`, `table:ID`, `EM-xxxx`, `SL-xxxx`, `filename line N`) and verifies cited IDs against retrieved source records via `resolve_citations_in_text()`.
 - **Clickable citation chips (Implemented)**: Renders compact, color-coded citation chips grouped by source type (`Docs`, `Database`, `Emails`, `Slack`, `Logs`) — showing the first 6 with a `+N more` toggle — plus dashed amber `⚠` badges for unverified citations. Clicking any chip opens `@st.dialog("Source Evidence")` (with an inline expander fallback) displaying normalized metadata and verbatim excerpts with a **Copy excerpt** button.
@@ -311,7 +311,6 @@ These items are **Planned / Not yet implemented** in the current application:
 - **Persistent chat database**: Store `st.session_state["recent_chats"]` in a backend database so conversations survive browser reloads (`frontend/state.py` `TODO`).
 - **First-class conversation history in `run_orchestrator`**: Pass structured `conversation_history` natively rather than concatenating history into the retrieval query string (`src/chat_assistant.py` `TODO`).
 - **Dense embeddings / cross-encoder reranking for comms & logs**: Currently only `data/documents/` uses `pgvector` embeddings; emails, Slack, and logs rely on keyword scoring + thread expansion (`src/comms_logs.py`).
-- **In-chat document upload controls**: `app.py` focuses solely on Q&A; document ingestion is performed via `.venv/bin/python main.py index-docs` (legacy upload UI remains unused in `frontend/pages/documents_page.py`).
 - **OCR support for scanned PDFs**: Currently unimplemented (`src/ingestion.py`).
 - **Native multi-turn regression runner for `chat_assistant`**: `src/evaluation.py` evaluates `run_orchestrator()` directly rather than `ask_intelligence_assistant()` / `ANSWER_PROMPT_TEMPLATE`.
 

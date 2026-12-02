@@ -357,6 +357,10 @@ def test_chat_ui_empty_state_minimal_sidebar_no_tabs(monkeypatch):
     assert "5/5 sources connected" in sidebar_md
     assert at.sidebar.button(key="new_chat_btn").label == "New chat"
     assert [m.label for m in at.sidebar.metric] == ["Docs", "Chunks", "Tables"]
+    upload_exps = [exp for exp in at.sidebar.expander if exp.label == "Upload documents"]
+    assert len(upload_exps) == 1 and upload_exps[0].proto.expanded is False
+    assert at.sidebar.button(key="index_uploaded_docs_btn").label == "Index uploaded files"
+    assert at.sidebar.button(key="reindex_docs_dir_btn").label == "Re-index data/documents"
     settings_exps = [exp for exp in at.sidebar.expander if exp.label == "Settings"]
     assert len(settings_exps) == 1 and settings_exps[0].proto.expanded is False
     assert at.sidebar.checkbox(key="debug_retrieval").label == "Debug retrieval logging"
@@ -501,8 +505,12 @@ def test_chat_ui_error_retry_and_partial_limitations_note(monkeypatch):
     assert any(exp.label == "Details" and exp.proto.expanded is False for exp in at.expander)
 
 
-def test_document_upload_persistence_and_index_helper(tmp_path):
-    from frontend.pages.helpers import save_uploaded_to_dir
+def test_document_upload_persistence_and_index_helper(tmp_path, monkeypatch):
+    from frontend.pages.helpers import (
+        index_documents_folder,
+        index_uploaded_files,
+        save_uploaded_to_dir,
+    )
     from src.config import Settings
     from src.ingestion import validate_file_input
 
@@ -525,6 +533,74 @@ def test_document_upload_persistence_and_index_helper(tmp_path):
     assert saved_path.name == "sop_test.md"
     assert saved_path.exists()
     assert raw == b"# SOP Test\nRule 1\n"
+
+    # Shared upload + folder helpers with fake vector store (index, unchanged skip, replace, offline DB error)
+    class _FakeStore:
+        def __init__(self):
+            self.added: list[tuple[list, list[str]]] = []
+            self.deleted: list[dict] = []
+
+        def add_documents(self, docs, ids=None):
+            self.added.append((docs, list(ids or [])))
+
+        def delete(self, filter=None):
+            self.deleted.append(filter or {})
+
+    fake_store = _FakeStore()
+    recorded_ids: dict[str, str] = {}
+    up1 = SimpleNamespace(name="policy_new.md", getvalue=lambda: b"# Policy New\nRequirement A\n")
+    res_1, errs_1 = index_uploaded_files(
+        [up1],
+        cfg,
+        store=fake_store,
+        get_doc_id_fn=lambda name, _s: recorded_ids.get(name),
+    )
+    assert not errs_1 and len(res_1) == 1 and res_1[0].status == "indexed" and res_1[0].chunk_count >= 1
+    recorded_ids["policy_new.md"] = res_1[0].document_id
+
+    # Re-uploading identical bytes skips duplicate indexing; updated bytes replace old chunks
+    res_skip, errs_skip = index_uploaded_files(
+        [up1],
+        cfg,
+        store=fake_store,
+        get_doc_id_fn=lambda name, _s: recorded_ids.get(name),
+    )
+    assert not errs_skip and res_skip[0].status == "skipped_unchanged"
+
+    up_changed = SimpleNamespace(name="policy_new.md", getvalue=lambda: b"# Policy New\nRequirement B updated\n")
+    res_rep, errs_rep = index_uploaded_files(
+        [up_changed],
+        cfg,
+        store=fake_store,
+        get_doc_id_fn=lambda name, _s: recorded_ids.get(name),
+    )
+    assert not errs_rep and res_rep[0].status == "replaced"
+    assert fake_store.deleted == [{"source": "policy_new.md"}]
+
+    # Folder scan handles all saved markdown files cleanly
+    dir_res, dir_errs = index_documents_folder(
+        cfg,
+        store=fake_store,
+        get_doc_id_fn=lambda name, _s: None,
+    )
+    assert not dir_errs and {r.source for r in dir_res} == {"sop_test.md", "policy_new.md"}
+
+    # Unavailable vector store returns clean actionable error without raising
+    monkeypatch.setattr("frontend.pages.helpers.get_store_or_error", lambda show_ui_error=False: None)
+    off_res, off_errs = index_uploaded_files([up1], cfg, store=None)
+    assert not off_res and "Could not connect" in off_errs[0]
+
+    # End-to-end AppTest sidebar Re-index click renders upload status feedback without crashing
+    monkeypatch.setattr("frontend.state.gather_live_system_status", lambda _s: _mock_sys_status(logs_available=True))
+    monkeypatch.setattr("src.config.get_settings", lambda: cfg)
+    monkeypatch.setattr("frontend.pages.helpers.get_store_or_error", lambda show_ui_error=False: fake_store)
+    monkeypatch.setattr("frontend.pages.helpers.get_indexed_document_id", lambda _n, _s: None)
+
+    at = AppTest.from_file(APP_PATH).run(timeout=30)
+    assert not at.exception
+    at.sidebar.button(key="reindex_docs_dir_btn").click().run(timeout=30)
+    assert not at.exception
+    assert any("Indexed" in s.value for s in at.sidebar.success)
 
 
 def test_chat_ui_clickable_citations_dialog_more_toggle_and_unverified(monkeypatch):
