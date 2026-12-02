@@ -8,7 +8,11 @@ from typing import Any
 import streamlit as st
 import streamlit.components.v1 as components
 
-from frontend.pages.helpers import get_store_or_error
+from frontend.pages.helpers import (
+    get_store_or_error,
+    index_documents_folder,
+    index_uploaded_files,
+)
 from frontend.state import gather_live_system_status, init_session_state
 from frontend.styles.theme import (
     SOURCE_TONE_MAP,
@@ -327,8 +331,40 @@ def _render_followup_chips(msg_idx: int, msg: dict[str, Any]) -> None:
             st.rerun()
 
 
+def _format_upload_feedback(results: list[Any], errors: list[str]) -> list[tuple[str, str]]:
+    """Build concise status entries ((level, message)) for document indexing outcomes."""
+    notes: list[tuple[str, str]] = []
+    for res in results:
+        if res.status in ("indexed", "replaced"):
+            verb = "Indexed" if res.status == "indexed" else "Updated"
+            notes.append(("success", f"{verb} `{res.source}` ({res.chunk_count} chunks)"))
+        elif res.status == "skipped_unchanged":
+            notes.append(("info", f"Skipped `{res.source}` (already indexed)"))
+        else:
+            notes.append(("warning", f"Skipped `{res.source}`: no selectable text"))
+        for warn in res.warnings:
+            notes.append(("warning", warn))
+    for err in errors:
+        notes.append(("error", err))
+    return notes
+
+
+def _render_upload_feedback(notes: list[tuple[str, str]] | None) -> None:
+    if not notes:
+        return
+    for level, text in notes:
+        if level == "success":
+            st.success(text)
+        elif level == "info":
+            st.info(text)
+        elif level == "warning":
+            st.warning(text)
+        else:
+            st.error(text)
+
+
 def _render_minimal_sidebar() -> None:
-    """Render sidebar in compact order: brand + status pill, New chat, stats, scrollable Recent chats, Settings."""
+    """Render sidebar in compact order: brand + status pill, New chat, stats, Recent chats, Upload, Settings."""
     ready_cnt = int(sys_status.get("ready_sources_count", 0))
     health_tone = "green" if ready_cnt == 5 else ("amber" if ready_cnt >= 1 else "red")
     per_source_tip = " | ".join(
@@ -383,6 +419,41 @@ def _render_minimal_sidebar() -> None:
                         st.session_state["messages"] = [dict(m) for m in (chat.get("messages") or [])]
                         st.session_state["pending_question"] = None
                         st.rerun()
+
+        sidebar_upload_notes = st.session_state.pop("_sidebar_upload_feedback", None)
+        with st.expander(
+            "Upload documents",
+            icon=":material/upload_file:",
+            expanded=bool(sidebar_upload_notes),
+        ):
+            uploaded_docs = st.file_uploader(
+                "PDF, DOCX, TXT, or MD",
+                type=["pdf", "docx", "txt", "md"],
+                accept_multiple_files=True,
+                key="sidebar_doc_uploader",
+            )
+            if st.button(
+                "Index uploaded files",
+                key="index_uploaded_docs_btn",
+                type="primary",
+                disabled=not uploaded_docs,
+                width="stretch",
+            ):
+                with st.spinner("Indexing uploaded file(s)..."):
+                    res_list, errs = index_uploaded_files(list(uploaded_docs), settings)
+                st.session_state["_sidebar_upload_feedback"] = _format_upload_feedback(res_list, errs)
+                st.rerun()
+            if st.button(
+                "Re-index data/documents",
+                key="reindex_docs_dir_btn",
+                type="secondary",
+                width="stretch",
+            ):
+                with st.spinner("Scanning data/documents..."):
+                    res_list, errs = index_documents_folder(settings)
+                st.session_state["_sidebar_upload_feedback"] = _format_upload_feedback(res_list, errs)
+                st.rerun()
+            _render_upload_feedback(sidebar_upload_notes)
 
         with st.expander("Settings", icon=":material/settings:", expanded=False):
             st.number_input(
@@ -439,10 +510,26 @@ messages: list[dict[str, Any]] = st.session_state["messages"]
 queued_prompt = st.session_state.pop("pending_question", None)
 
 chat_container = st.container()
-chat_input_prompt = st.chat_input("Ask MWI Intelligence a question...")
+chat_input_val = st.chat_input(
+    "Ask MWI Intelligence a question...",
+    accept_file="multiple",
+    file_type=["pdf", "docx", "txt", "md"],
+    max_upload_size=settings.max_upload_mb,
+)
+attached_files = list(getattr(chat_input_val, "files", []) or [])
+chat_input_prompt = str(getattr(chat_input_val, "text", chat_input_val) or "").strip() if chat_input_val else ""
+
+if attached_files:
+    with st.spinner("Indexing attached document(s)..."):
+        up_res, up_errs = index_uploaded_files(attached_files, settings)
+    st.session_state["_chat_upload_feedback"] = _format_upload_feedback(up_res, up_errs)
+    if not chat_input_prompt:
+        st.rerun()
+
 new_question = queued_prompt or chat_input_prompt
 
 with chat_container:
+    _render_upload_feedback(st.session_state.pop("_chat_upload_feedback", None))
     if not messages and not new_question:
         _render_empty_state()
 
