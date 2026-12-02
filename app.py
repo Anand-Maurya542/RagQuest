@@ -7,6 +7,7 @@ import streamlit as st
 
 from src.config import get_settings
 from src.ingestion import SUPPORTED_EXTENSIONS, index_file_bytes, validate_file_input
+from src.investigation_graph import run_business_investigation
 from src.models import EvidenceItem
 from src.orchestrator import run_orchestrator
 from src.rag import answer_question
@@ -26,7 +27,10 @@ from src.vector_store import (
 
 st.set_page_config(page_title="Business Intelligence Assistant", page_icon="🔎", layout="wide")
 st.title("🔎 Multi-Source Business Intelligence Assistant")
-st.caption("Milestone 1 (Document RAG) + Milestone 2 (Read-Only SQL) + Milestone 3 (LangGraph Orchestrator)")
+st.caption(
+    "Milestone 1 (Document RAG) + Milestone 2 (Read-Only SQL) + "
+    "Milestone 3 (LangGraph Orchestrator) + Milestone 5 (Business Investigation)"
+)
 
 try:
     settings = get_settings()
@@ -233,11 +237,12 @@ with st.sidebar:
     st.caption(f"Structured folder: {settings.structured_dir}")
 
 
-orch_tab, doc_tab, sql_tab = st.tabs(
+orch_tab, doc_tab, sql_tab, inv_tab = st.tabs(
     [
         "🧠 Multi-Source Orchestrator (Milestone 3)",
         "📄 Document RAG (Milestone 1)",
         "🗄️ Structured Data & SQL (Milestone 2)",
+        "🧭 Business Investigation (Milestone 5)",
     ]
 )
 
@@ -561,3 +566,148 @@ with sql_tab:
                 )
             except Exception as exc:
                 st.error(f"SQL question failed: {exc}")
+
+
+with inv_tab:
+    st.header("Autonomous Business Investigation Workspace (Milestone 5)")
+    st.caption(
+        "Decomposes an unfamiliar business problem, inspects available documents & SQL schemas, "
+        "plans hypotheses, iteratively executes read-only tools, verifies findings, and generates a 13-section report."
+    )
+
+    problem_input = st.text_area(
+        "Describe the business problem to investigate",
+        placeholder="e.g., Investigate why creator payouts or operational incidents spiked in Q3 2026 and whether policies were followed.",
+        height=100,
+        key="m5_problem_input",
+    )
+    m5_col1, m5_col2 = st.columns([1, 3])
+    with m5_col1:
+        max_iter = st.number_input("Max investigation iterations", min_value=1, max_value=5, value=3, step=1)
+    with m5_col2:
+        st.write("")
+        run_inv_clicked = st.button(
+            "Run Business Investigation",
+            type="primary",
+            disabled=not problem_input.strip(),
+            width="stretch",
+        )
+
+    if run_inv_clicked and problem_input.strip():
+        store = get_store_or_error(show_ui_error=False)
+        try:
+            with st.spinner("Running problem understanding, data discovery, iterative tool execution, and report synthesis..."):
+                inv_state = run_business_investigation(
+                    problem_input.strip(),
+                    settings,
+                    vector_store=store,
+                    max_iterations=int(max_iter),
+                )
+            st.session_state.latest_investigation = inv_state
+        except Exception as exc:
+            st.error(f"Business investigation failed: {exc}")
+
+    inv_state = st.session_state.get("latest_investigation")
+    if inv_state:
+        understanding = inv_state.get("understanding")
+        discovery = inv_state.get("discovery")
+        plan = inv_state.get("plan")
+        analytics = inv_state.get("analytics")
+        findings = inv_state.get("verified_findings", [])
+        records = inv_state.get("evidence_records", [])
+        history = inv_state.get("tool_history", [])
+        errors = inv_state.get("errors", [])
+
+        st.success(
+            f"Investigation complete | Category: `{understanding.problem_category if understanding else 'unknown'}` | "
+            f"Iterations: {inv_state.get('iteration', 0)}/{inv_state.get('max_iterations', 3)} | "
+            f"Evidence records: {len(records)} | Verified findings: {len(findings)}"
+        )
+        if inv_state.get("selected_sources"):
+            st.caption("Selected data sources: " + " | ".join(inv_state["selected_sources"]))
+        if errors:
+            with st.expander(f"Warnings / fallback notices ({len(errors)})"):
+                for err in errors:
+                    st.warning(err)
+
+        if plan:
+            with st.expander("1. Investigation Plan & Hypotheses", expanded=True):
+                st.markdown(f"**Main question:** {plan.main_question}")
+                if plan.subquestions:
+                    st.markdown("**Subquestions:**")
+                    for sq in plan.subquestions:
+                        st.markdown(f"- {sq}")
+                if plan.hypotheses:
+                    st.markdown("**Hypotheses:**")
+                    for h in plan.hypotheses:
+                        st.markdown(f"- **`{h.hypothesis_id}`** (`{h.status}`): {h.statement}")
+
+        if discovery and (discovery.missing_data_gaps or discovery.data_quality_issues or discovery.table_relationships):
+            with st.expander("2. Data Discovery, Relationships & Gaps"):
+                if discovery.table_relationships:
+                    st.markdown("**Detected SQL relationships:**")
+                    for rel in discovery.table_relationships:
+                        st.caption(f"• {rel}")
+                if discovery.data_quality_issues:
+                    st.markdown("**Data quality notes:**")
+                    for issue in discovery.data_quality_issues:
+                        st.warning(issue)
+                if discovery.missing_data_gaps:
+                    st.markdown("**Missing data gaps:**")
+                    for gap in discovery.missing_data_gaps:
+                        st.info(gap)
+
+        if history:
+            with st.expander(f"3. Tool Execution History ({len(history)} call(s))"):
+                st.dataframe(
+                    pd.DataFrame([h.model_dump() for h in history]),
+                    width="stretch",
+                    hide_index=True,
+                )
+
+        if findings:
+            with st.expander(f"4. Verified Key Findings ({len(findings)}) — click to inspect evidence", expanded=True):
+                ev_map = {r.evidence_id: r for r in records}
+                for f in findings:
+                    st.markdown(
+                        f"**[{f.finding_id}]** {f.claim}  \n"
+                        f"*Confidence:* `{f.confidence}` | *Source:* `{f.source_reference}` | "
+                        f"*Method:* {f.calculation_methodology}"
+                    )
+                    if f.limitations:
+                        st.caption(f"Limitations: {f.limitations}")
+                    for ev_id in f.evidence_ids:
+                        rec = ev_map.get(ev_id)
+                        if rec:
+                            st.code(f"[{rec.evidence_id}] {rec.source_reference}\n{rec.content[:600]}", language="text")
+
+        if records:
+            with st.expander(f"5. All Collected Evidence Records ({len(records)})"):
+                for rec in records:
+                    st.markdown(f"**[{rec.evidence_id}]** ({rec.source_type}) `{rec.source_reference}`")
+                    st.caption(rec.content[:900])
+
+        if analytics and (analytics.trends or analytics.segment_comparisons or analytics.correlations or analytics.contradictions):
+            with st.expander("6. Deterministic Python Analytics"):
+                for c in analytics.contradictions:
+                    st.warning(f"Contradiction: {c}")
+                if analytics.trends:
+                    st.markdown("**Trends**")
+                    st.dataframe(pd.DataFrame(analytics.trends), width="stretch", hide_index=True)
+                if analytics.segment_comparisons:
+                    st.markdown("**Segment comparisons**")
+                    st.dataframe(pd.DataFrame(analytics.segment_comparisons), width="stretch", hide_index=True)
+                if analytics.correlations:
+                    st.markdown("**Correlations (correlation ≠ causation)**")
+                    st.dataframe(pd.DataFrame(analytics.correlations), width="stretch", hide_index=True)
+
+        st.divider()
+        st.subheader("Final Business Investigation Report")
+        report_md = inv_state.get("final_report", "")
+        st.download_button(
+            label="Download Report as Markdown (.md)",
+            data=report_md,
+            file_name="business_investigation_report.md",
+            mime="text/markdown",
+        )
+        st.markdown(report_md)

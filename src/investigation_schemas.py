@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from typing import Any, Literal, TypedDict
+
+from pydantic import BaseModel, Field, field_validator
+
+from src.orchestrator_schemas import (
+    DocumentSearchOutput,
+    EvidenceRecord,
+    SqlQueryOutput,
+)
+
+
+class ProblemUnderstanding(BaseModel):
+    """Structured decomposition of an open-ended business problem."""
+
+    business_objective: str
+    problem_category: str = Field(
+        description="Domain category such as revenue_decline, customer_churn, product_performance, operational_inefficiency, security_incident, compliance_audit, etc."
+    )
+    relevant_entities: list[str] = Field(default_factory=list)
+    relevant_metrics: list[str] = Field(default_factory=list)
+    time_periods: list[str] = Field(default_factory=list)
+    investigation_questions: list[str] = Field(default_factory=list)
+    data_requirements: list[str] = Field(default_factory=list)
+
+    @field_validator("business_objective", "problem_category", mode="before")
+    @classmethod
+    def _clean_str(cls, val: Any) -> str:
+        return "" if val is None else str(val).strip()
+
+
+class DataDiscoverySummary(BaseModel):
+    """Inventory of available document and SQL sources, relationships, gaps, and quality checks."""
+
+    document_sources: list[dict[str, Any]] = Field(default_factory=list)
+    document_count: int = 0
+    chunk_count: int = 0
+    sql_tables: list[dict[str, Any]] = Field(default_factory=list)
+    table_relationships: list[str] = Field(default_factory=list)
+    missing_data_gaps: list[str] = Field(default_factory=list)
+    data_quality_issues: list[str] = Field(default_factory=list)
+
+
+class InvestigationHypothesis(BaseModel):
+    """Testable business hypothesis kept strictly distinct from verified facts."""
+
+    hypothesis_id: str
+    statement: str
+    required_evidence: str = ""
+    status: Literal["untested", "supported", "refuted", "inconclusive"] = "untested"
+
+
+class InvestigationStepPlan(BaseModel):
+    """One concrete investigation step targeting documents, SQL, or both."""
+
+    step_id: str
+    subquestion: str
+    source_type: Literal["documents", "sql", "both"] = "both"
+    query_text: str
+    expected_output: str = ""
+
+
+class InvestigationPlan(BaseModel):
+    """Structured research plan before executing tools."""
+
+    main_question: str
+    subquestions: list[str] = Field(default_factory=list)
+    hypotheses: list[InvestigationHypothesis] = Field(default_factory=list)
+    sources_to_consult: list[str] = Field(default_factory=list)
+    planned_steps: list[InvestigationStepPlan] = Field(default_factory=list)
+    planned_sql_operations: list[str] = Field(default_factory=list)
+    expected_outputs: list[str] = Field(default_factory=list)
+
+
+class DeterministicAnalyticsResult(BaseModel):
+    """All deterministic Python numerical analyses across gathered evidence."""
+
+    period_comparisons: list[dict[str, Any]] = Field(default_factory=list)
+    percentage_changes: list[dict[str, Any]] = Field(default_factory=list)
+    trends: list[dict[str, Any]] = Field(default_factory=list)
+    segment_comparisons: list[dict[str, Any]] = Field(default_factory=list)
+    aggregate_metrics: list[dict[str, Any]] = Field(default_factory=list)
+    correlations: list[dict[str, Any]] = Field(default_factory=list)
+    missing_data_flags: list[str] = Field(default_factory=list)
+    contradictions: list[str] = Field(default_factory=list)
+
+
+class VerifiedFinding(BaseModel):
+    """Traceable finding backed by exact evidence IDs, references, and calculation notes."""
+
+    finding_id: str
+    claim: str
+    evidence_ids: list[str] = Field(default_factory=list)
+    supporting_source: str
+    source_reference: str
+    page_or_sql_ref: str
+    calculation_methodology: str = "Direct observation (no arithmetic transformation)"
+    confidence: Literal["high", "medium", "low"] = "medium"
+    limitations: str = ""
+
+
+class ToolExecutionEntry(BaseModel):
+    """Single recorded step in the iterative investigation execution log."""
+
+    iteration: int
+    step_id: str
+    tool_name: str
+    query: str
+    status: str
+    summary: str = ""
+
+
+class InvestigationState(TypedDict):
+    """Typed LangGraph state for Milestone 5 iterative business investigation."""
+
+    problem: str
+    max_iterations: int
+    iteration: int
+    understanding: ProblemUnderstanding | None
+    discovery: DataDiscoverySummary | None
+    plan: InvestigationPlan | None
+    pending_steps: list[InvestigationStepPlan]
+    document_results: list[DocumentSearchOutput]
+    sql_results: list[SqlQueryOutput]
+    evidence_records: list[EvidenceRecord]
+    analytics: DeterministicAnalyticsResult | None
+    verified_findings: list[VerifiedFinding]
+    tool_history: list[ToolExecutionEntry]
+    selected_sources: list[str]
+    needs_more_investigation: bool
+    final_report: str
+    errors: list[str]
+    model_used: str | None

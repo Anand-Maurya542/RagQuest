@@ -9,6 +9,7 @@ from sqlalchemy import create_engine, text
 from src.config import PROJECT_ROOT, get_settings
 from src.embeddings import GeminiRetrievalEmbeddings, verify_embedding_dimension
 from src.ingestion import SUPPORTED_EXTENSIONS, index_file_bytes
+from src.investigation_graph import run_business_investigation
 from src.orchestrator import run_orchestrator
 from src.rag import answer_question
 from src.retrieval import retrieve_evidence
@@ -167,11 +168,31 @@ def cmd_smoke_m3() -> int:
     return 0
 
 
+def cmd_smoke_m5() -> int:
+    settings = get_settings()
+    store = get_vector_store()
+    state = run_business_investigation(
+        "Investigate MWI creator monetization compliance and payout risk across Q3 2026: "
+        "check whether unverified/non-compliant creators received payouts, quantify payout amounts, "
+        "and evaluate alignment with MWI_Creator_Monetization_Policy_v4.pdf.",
+        settings,
+        vector_store=store,
+        max_iterations=2,
+    )
+    print(
+        f"M5 Investigation OK | category={state['understanding'].problem_category if state['understanding'] else None} | "
+        f"iterations={state['iteration']} | findings={len(state['verified_findings'])} | "
+        f"evidence={len(state['evidence_records'])} | errors={len(state['errors'])}"
+    )
+    print("Report:\n", state["final_report"])
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Business Intelligence Assistant CLI checks")
     parser.add_argument(
         "command",
-        choices=["health", "index-docs", "smoke", "smoke-sql", "smoke-m3"],
+        choices=["health", "index-docs", "smoke", "smoke-sql", "smoke-m3", "smoke-m5"],
         help="Command to execute",
     )
     args = parser.parse_args()
@@ -185,7 +206,9 @@ def main() -> int:
             return cmd_smoke()
         if args.command == "smoke-sql":
             return cmd_smoke_sql()
-        return cmd_smoke_m3()
+        if args.command == "smoke-m3":
+            return cmd_smoke_m3()
+        return cmd_smoke_m5()
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
