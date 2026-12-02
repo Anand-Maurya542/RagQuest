@@ -733,15 +733,35 @@ with inv_tab:
         recon_cov = inv_state.get("reconciliation_coverage", "N/A")
         raw_ev_cnt = inv_state.get("raw_evidence_count", len(records))
         dedup_ev_cnt = inv_state.get("deduplicated_evidence_count", 0)
+        ev_counts = inv_state.get("evidence_counts") or {}
+        cls_counts = inv_state.get("finding_classification_counts") or {}
+        raw_src_res = ev_counts.get("raw_source_results", sum(int(s.result_count) for s in source_exec))
+        tool_ev_cnt = ev_counts.get("tool_evidence_records", raw_ev_cnt)
+        analyzer_ev_cnt = ev_counts.get("analyzer_evidence_records", 0)
+        cls_summary = ", ".join(
+            f"{k}={cls_counts.get(k, 0)}"
+            for k in (
+                "CONFIRMED_FACT",
+                "SUPPORTED_HYPOTHESIS",
+                "ANOMALY_DETECTED",
+                "POLICY_ONLY",
+                "INCONCLUSIVE",
+                "NOT_SUPPORTED",
+            )
+            if cls_counts.get(k, 0) > 0
+        )
         rep_status = inv_state.get("report_generation_status", "llm_generated")
         errors = inv_state.get("errors", [])
 
         status_summary = (
+            f"ID: `{inv_state.get('investigation_id', 'N/A')}` | "
+            f"Planner: `{inv_state.get('planner_mode', 'unknown')}` | "
             f"Completion: **{completion_status}** | Report: `{rep_status}` | "
             f"Category: `{understanding.problem_category if understanding else 'unknown'}` | "
             f"Iterations: {inv_state.get('iteration', 0)}/{inv_state.get('max_iterations', 5)} | "
-            f"Unique evidence: {len(records)} ({raw_ev_cnt} raw, {dedup_ev_cnt} deduplicated) | "
-            f"Verified findings: {len(findings)}"
+            f"Unique evidence: {len(records)} ({raw_ev_cnt} raw [{tool_ev_cnt} tool + {analyzer_ev_cnt} analyzer], {dedup_ev_cnt} deduplicated; {raw_src_res} raw tool results) | "
+            f"Total findings: {len(findings)}"
+            + (f" ({cls_summary})" if cls_summary else "")
             + (f" | Reconciliation: `{recon_cov}`" if recon_cov and recon_cov != "N/A" else "")
         )
         if completion_status == "Complete":
@@ -767,7 +787,12 @@ with inv_tab:
                 )
 
         if question_answers:
-            with st.expander("10-Question Security Investigation Checklist", expanded=True):
+            checklist_title = (
+                "9-Question DMCA & Enforcement Investigation Checklist"
+                if (inv_state.get("dmca_summary") or {}).get("available")
+                else "10-Question Security Investigation Checklist"
+            )
+            with st.expander(checklist_title, expanded=True):
                 for qa in question_answers:
                     cites = ", ".join(qa.source_references) if qa.source_references else "None"
                     st.markdown(
@@ -820,7 +845,9 @@ with inv_tab:
                 )
 
         if findings:
-            with st.expander(f"4. Verified Key Findings ({len(findings)}) — click to inspect evidence", expanded=True):
+            with st.expander(f"4. Total Findings ({len(findings)}) — click to inspect evidence", expanded=True):
+                if cls_summary:
+                    st.caption(f"Finding classification breakdown: {cls_summary}")
                 ev_map = {r.evidence_id: r for r in records}
                 for f in findings:
                     st.markdown(

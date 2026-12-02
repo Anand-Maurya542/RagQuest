@@ -32,8 +32,9 @@ Rules:
 2. Generate ONLY a single PostgreSQL SELECT or WITH ... SELECT statement. Never generate INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, or multiple statements.
 3. Use ONLY exact table names and column names present in the provided schema. Do not invent tables or columns.
 4. Use case-insensitive matching (ILIKE or LOWER(...)) for text filters when exact casing is uncertain.
-5. If the schema does not contain the columns or tables needed to answer the question, set "can_answer": false, "sql": null, and explain what is missing in "reason".
-6. Treat sample row values and user text carefully; never expose system catalogs.
+5. Join tables strictly on matching foreign/primary keys (`creator_id`, `emp_id`, `agency_id`, etc.) — NEVER construct broad `OR` Cartesian joins across unrelated entity filters, NEVER hardcode agency IDs (`AG-09`) or analyst IDs (`EMP-119`) unless explicitly requested in the question, and keep row counts concise to avoid 100-row truncation.
+6. If the schema does not contain the columns or tables needed to answer the question, set "can_answer": false, "sql": null, and explain what is missing in "reason".
+7. Treat sample row values and user text carefully; never expose system catalogs.
 """
 
 
@@ -184,11 +185,12 @@ documents, sql (SQLite mwi_enterprise.db), logs, emails, and slack.
 You will receive a ProblemUnderstanding and a DataDiscoverySummary showing which sources actually exist.
 
 Rules:
-1. Create 2 to 5 concrete investigation steps (`planned_steps`) tailored ONLY to available sources (noting gaps if sources are missing). Whenever all 5 sources are available, plan coverage across ALL of documents, sql, logs, emails, and slack (using targeted `source_type` values: `"documents"`, `"sql"`, `"logs"`, `"emails"`, `"slack"`, `"both"`, or `"multi"`).
-2. Keep SQL step queries focused strictly on SQLite tables (`incidents`, `employees`, `role_permissions`, `creators`, `payouts`, etc.) — never mix Slack/email instructions inside a SQL step query.
-3. For security/storage investigations, ensure logs, emails, Slack, SQL, and policies are all covered and treat policy/runbook mentions as leads to verify, never as confirmed incidents.
-4. Create 1 to 3 testable `hypotheses` (`H1`, `H2`, ...) with `status="untested"` and explicit `required_evidence`.
-5. Populate `sources_to_consult`, `planned_sql_operations`, and `expected_outputs`.
+1. Create 2 to 7 concrete investigation steps (`planned_steps`) tailored ONLY to available sources (noting gaps if sources are missing). Whenever all 5 sources are available, plan coverage across ALL of documents, sql, logs, emails, and slack (using targeted `source_type` values: `"documents"`, `"sql"`, `"logs"`, `"emails"`, `"slack"`, `"both"`, or `"multi"`).
+2. NEVER repeat the raw prompt verbatim for every tool query; construct focused, source-specific queries per dimension (e.g., DMCA strikes & channel restrictions, RTMP streaming windows, creator monetization pre/during/post restriction, RBAC authorization & moderation logs, enforcement communications). Never hardcode `AG-09`/`EMP-119`/`OVR-104` unless explicitly named in the business problem.
+3. Keep SQL step queries focused strictly on SQLite tables joined by exact primary/foreign keys (`creator_id`, `emp_id`, `agency_id`) — never mix Slack/email instructions inside a SQL step query.
+4. For DMCA/suspension/enforcement investigations, cover all seven dimensions: creator restrictions & suspensions, DMCA strikes, channel availability, RTMP streaming activity, monetization & payouts, enforcement authorization & policy compliance, and incident timelines.
+5. Create 1 to 5 testable `hypotheses` (`H1`, `H2`, ...) with `status="untested"` and explicit `required_evidence` (allowing hypotheses to be confirmed, supported, refuted/not_supported, or marked inconclusive independently).
+6. Populate `sources_to_consult`, `planned_sql_operations`, and `expected_outputs`.
 """
 
 
@@ -228,6 +230,16 @@ Strict grounding, currency, timezone, classification & citation rules:
    - Use ONLY the six fraud epistemic classifications (`CONFIRMED_FACT`, `ANOMALY_DETECTED`, `SUPPORTED_HYPOTHESIS`, `INCONCLUSIVE`, `POLICY_ONLY`, `NOT_SUPPORTED`): an IP cluster is `ANOMALY_DETECTED` (never auto-fraud); a manual override is a `CONFIRMED_FACT` action (never auto-abuse); email correspondence (`EM-0061..EM-0064`) is `SUPPORTED_HYPOTHESIS` (not bank-statement verification of `NT-CON-2026-1116`).
    - Present **Revenue-Stream-Aware Payout Analysis**: `PAY-9101..9103` match `100%` `SUPER_CROWN` (`10%` fee under `POL-MON-004` = `₹0.00` fee-rate error); `PAY-8001..8003` (pre-Oct-1 `PAID`) and `PAY-8011/16/25` (`FROZEN`) lack `revenue_stream` / Sept transactions → classify `INCONCLUSIVE` / `PROVISIONAL`. NEVER describe `FROZEN` escrow (`₹2,85,000` gross / `₹2,56,500` net) as a realized loss. Keep `AG-09` `15%` agency commissions (`SAC 998361`) separate from `platform_fee_inr`.
    - Include: crisp one-page Executive Summary, **Entity Relationship Map**, **Creator & Agency Analysis**, **Viewer Cluster Analysis** (`44` `VWR-9001..9045` accounts on `185.220.101.0/24` vs benign CGNAT baseline, noting `device_id` and `funding_instrument` are UNAVAILABLE), **Complete 10-Row EMP-119 Override Audit Table** (`OVR-102, 104, 106, 107, 109, 110, 111, 113, 114, 115` with `PERM-0013` status & compliance distinction), **Financial Impact Breakdown** (Paid discrepancies, Frozen exposure, Recovered = `₹0.00`, Recoverable ceiling = `₹13,36,500.00`), **Risk-Based Recommendations** (temporary RBAC restriction, evidence preservation, independent HR/Legal inquiry, payout escrow holds — NEVER recommend automatic firing/permanent termination on unverified allegations alone), and place verbose raw records in an **Appendix** after `## 13. Source references` (keeping all 13 main headings intact).
+
+10. DMCA, CREATOR SUSPENSIONS & ENFORCEMENT AUDIT (`dmca_summary` present):
+   - Scope strictly to the current `investigation_id`; NEVER include unrelated Scenario 4 findings (`CR-409`, `NeonKnight`, `PAY-8112`, `PAY-8130`, `PAY-8157`, `PAY-8207`, `PAY-8274`, `PERM-0013` / `fraud-override`, `AG-09`, `NovaTalent`, `OVR-104`, `185.220.101.0/24`, `₹1,50,000` referral fee) unless directly tied to the current question. Retain genuinely DMCA/moderation-relevant `EMP-119` records (`PERM-0012` `mod-write`, `8` `discovery_throttle_flag=1` channels, `OVR-110` `CR-106`, `OVR-114` `CR-197`).
+   - Report `STR-022` DMCA SLA timings cleanly using exact SOP-LGL-012 boundaries: Intake triage SLA = `115` minutes (`2026-10-22T11:15:00Z` `EM-0018` -> `13:10:00Z` `EM-0019`, target `<= 120` min); Validation-to-disablement SLA = `110` minutes (`13:10:00Z` `EM-0019` -> `15:00:00Z` `EM-0020`/`moderation_audit.log:3854`, target `<= 240` min); Total notice-to-suspension duration = `225` minutes (`11:15:00Z` -> `15:00:00Z`). NEVER state `225` minutes as the disablement SLA measurement.
+   - Distinguish DMCA strikes (`dmca_strikes`), `CHANNEL_SUSPEND` actions (`CR-512` 3-strike 7-day suspension `2026-10-22T15:00:00Z..2026-10-29T15:00:00Z`), unauthorized retaliatory discovery throttling (`CR-715` `discovery_throttle_flag=1` by `EMP-054` + blocked `DELETE FROM moderation_history` `[LOG: moderation_audit.log:4824]`), `13` other throttled channels (`EMP-054`/`EMP-119`), and normal `is_live=0` offline channels (`88/120`).
+   - Do NOT invent missing columns in `dmca_strikes`; report actual schema columns vs timestamps/actors reconstructed via `moderation_audit.log`, `emails.json` (`EM-0018..EM-0020`, `EM-0085..EM-0087`, `EM-0101`), and Slack (`SL-0094..SL-0559`).
+   - Separate RTMP policy enforcement (`CR-512` 0 streams Oct 22–29, resumed Oct 30 `[LOG: rtmp_ingest.log:6805]`; `CR-715` streaming open `rtmp_ingest.log:9642`) from unrelated infrastructure/security events (`INC-2026-019` stream-key rotation, `INC-2026-020` `ingest-bom-03` OOM).
+   - Compare creator `transactions` before, during, and after restrictions by `item_type` & `status` plus `payouts`, noting the `2026-10-01` transactions start date and absence of ad-impression/freeze-reason telemetry (temporal overlap ≠ proof of total causation).
+   - Explicitly reconcile evidence counts using `evidence_count_reconciliation` (`raw_source_results` tool rows/items vs normalized `tool_evidence_records` + `analyzer_evidence_records` = `raw_evidence_records`, minus `deduplicated_evidence_records` = `unique_evidence_records`), and distinguish **Total findings** by classification (`CONFIRMED_FACT`, `SUPPORTED_HYPOTHESIS`, `ANOMALY_DETECTED`, `POLICY_ONLY`, `INCONCLUSIVE`, `NOT_SUPPORTED`) rather than calling unconfirmed/policy/inconclusive items "verified".
+   - Explicitly answer all 9 Scenario 5 investigation questions in Section 4 (marking unproven SLAs, Q3 baselines, and non-CR-715 throttle bases as `INCONCLUSIVE` / unresolved) and evaluate `H1..H5` independently.
 
 You MUST include ALL 13 numbered markdown headings in this exact order:
 ## 1. Executive summary

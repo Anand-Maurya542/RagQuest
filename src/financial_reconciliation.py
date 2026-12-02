@@ -24,7 +24,7 @@ FinancialExceptionType = Literal[
 ]
 
 _FINANCIAL_QUERY_RE = re.compile(
-    r"\b(payout|reconcil|transaction|txn|commission|agency|payment_gateway|gateway|pg_err|chargeback|reversal|refund|ovr-|ovr_104|ag-09|financial|discrepanc|tds|194j|194o)\b",
+    r"\b(payout|reconcil|transaction|txn|commission|agency commission|talent agency|payment_gateway|gateway|pg_err|chargeback|reversal|refund|ovr-|ovr_104|ag-09|financial|discrepanc|tds|194j|194o)\b",
     re.IGNORECASE,
 )
 _EXPLICIT_SECURITY_RE = re.compile(

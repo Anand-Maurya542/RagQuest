@@ -190,12 +190,14 @@ class ToolExecutionEntry(BaseModel):
 class InvestigationState(TypedDict):
     """Typed LangGraph state for Milestone 5 iterative business investigation."""
 
+    investigation_id: str
     problem: str
     max_iterations: int
     iteration: int
     understanding: ProblemUnderstanding | None
     discovery: DataDiscoverySummary | None
     plan: InvestigationPlan | None
+    planner_mode: str
     pending_steps: list[InvestigationStepPlan]
     document_results: list[DocumentSearchOutput]
     sql_results: list[SqlQueryOutput]
@@ -211,7 +213,10 @@ class InvestigationState(TypedDict):
     financial_summary: dict[str, Any] | None
     infrastructure_summary: dict[str, Any] | None
     fraud_summary: dict[str, Any] | None
+    dmca_summary: dict[str, Any] | None
     reconciliation_coverage: str
+    evidence_counts: dict[str, int]
+    finding_classification_counts: dict[str, int]
     raw_evidence_count: int
     deduplicated_evidence_count: int
     report_generation_status: str

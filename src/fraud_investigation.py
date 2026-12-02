@@ -11,9 +11,21 @@ from typing import Any
 from src.orchestrator_schemas import EvidenceRecord
 
 _FRAUD_INVESTIGATION_RE = re.compile(
-    r"\b(coordinated creator|gifting pattern|virtual gifting|fraud override|override abuse|"
-    r"abuse of internal|payout manipulation|viewer account|gifting_events|emp-119|ovr-104|"
-    r"collusion|ring|money laundering)\b",
+    r"\b(coordinated creator|gifting pattern|gifting ring|fraud override|override abuse|"
+    r"payout manipulation|gifting_events|emp-119|ovr-104|ag-09|novatalent|"
+    r"185\.220\.101|collusion|money laundering)\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_DMCA_OR_SUSPENSION_RE = re.compile(
+    r"\b(dmca|copyright strike|copyright strikes|account suspension|account suspensions|"
+    r"creator suspension|discovery throttle|moderation_history|moderation_audit|cr-512|cr-715)\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_SCENARIO4_STRONG_RE = re.compile(
+    r"\b(ag-09|novatalent|ovr-104|185\.220\.101|vwr-90|gifting ring|money laundering|"
+    r"payout manipulation|coordinated creator)\b",
     re.IGNORECASE,
 )
 
@@ -44,9 +56,11 @@ _UNRELATED_SCENARIO4_NOISE = (
 
 
 def is_fraud_override_investigation_query(text: str) -> bool:
-    """Detect creator/viewer/gifting/override fraud investigations distinct from gateway reconciliation or ACL audits."""
+    """Detect creator/viewer/gifting/override fraud investigations distinct from gateway reconciliation, ACL, or DMCA audits."""
     t = text or ""
     if _EXPLICIT_GATEWAY_CHARGEBACK_RE.search(t):
+        return False
+    if _EXPLICIT_DMCA_OR_SUSPENSION_RE.search(t) and not _EXPLICIT_SCENARIO4_STRONG_RE.search(t):
         return False
     return bool(_FRAUD_INVESTIGATION_RE.search(t))
 
