@@ -1,0 +1,4 @@
+creator_id,creator_name,quarter,payout_usd,onboarding_status,approved_by
+C101,Meera Nair,Q3,14500.00,PASSED,Finance Auto
+C102,Vikram Rao,Q3,48000.00,FAILED,Siddharth Kapoor
+C103,Ananya Roy,Q3,9200.00,PASSED,Finance Auto

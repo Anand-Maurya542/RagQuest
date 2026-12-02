@@ -10,6 +10,13 @@ __pycache__/
 
 data/documents/*
 !data/documents/.gitkeep
+data/structured/*
+!data/structured/.gitkeep
+data/database/
+data/emails/
+data/logs/
+data/slack/
+data/README.md
 ANTIGRAVITY_BUILD_PROMPT.md
 PROJECT_LEARNING_GUIDE.md
 docs/PROJECT_LEARNING_GUIDE.md

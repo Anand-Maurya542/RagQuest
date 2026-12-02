@@ -1,6 +1,8 @@
-# Business Intelligence Assistant — Milestone 1 (Document RAG)
+# Business Intelligence Assistant — Milestones 1 & 2
 
-Evidence-backed Document RAG application built with Python 3.12, LangChain, Google Gemini (`gemini-3.8-flash` + `gemini-embedding-001`), PostgreSQL + `pgvector` (`PGVectorStore`), and Streamlit.
+Multi-source Business Intelligence Assistant built with Python 3.12, LangChain, Google Gemini (`gemini-3.8-flash` with automatic `gemini-3.5-flash` fallback + `gemini-embedding-001`), PostgreSQL + `pgvector`, and Streamlit:
+- **Milestone 1 (Document RAG):** PDF, DOCX, TXT, and Markdown ingestion into `public.document_chunks` with citations.
+- **Milestone 2 (Structured Data & SQL):** CSV and Excel (`.xlsx`) ingestion into schema `biz` with validated read-only NL-to-SQL.
 
 See [docs/PROJECT_LEARNING_GUIDE.md](docs/PROJECT_LEARNING_GUIDE.md) for a complete component-by-component architecture guide.
 
@@ -48,8 +50,9 @@ pytest -v
 # Database & pgvector health check
 python main.py health
 
-# Optional live Gemini + pgvector round-trip smoke test (uses temporary table)
+# Optional live Gemini + pgvector & SQL round-trip smoke tests (use temporary table/schema)
 python main.py smoke
+python main.py smoke-sql
 ```
 
 ## 6. Run the Streamlit app

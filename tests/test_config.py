@@ -18,6 +18,10 @@ def _clear_config_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "CHUNK_OVERLAP",
         "RETRIEVAL_TOP_K",
         "MAX_UPLOAD_MB",
+        "SQL_SCHEMA_NAME",
+        "READONLY_DATABASE_URL",
+        "MAX_SQL_ROWS",
+        "SQL_TIMEOUT_MS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -80,3 +84,16 @@ def test_safe_database_url_redacts_password(monkeypatch: pytest.MonkeyPatch) -> 
     redacted = settings.safe_database_url()
     assert "supersecret" not in redacted
     assert "bizrag:***@localhost:5432/bizrag" in redacted
+
+
+def test_milestone_2_sql_settings_and_schema_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_config_env(monkeypatch)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    settings = get_settings(env_file=None)
+    assert settings.sql_schema_name == "biz"
+    assert settings.max_sql_rows == 100
+    assert settings.sql_timeout_ms == 5000
+
+    monkeypatch.setenv("SQL_SCHEMA_NAME", "public")
+    with pytest.raises(ValueError, match="distinct from 'public'"):
+        get_settings(env_file=None)
