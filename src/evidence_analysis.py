@@ -198,6 +198,16 @@ _POLICY_THRESHOLD_WORDS = (
     "cost",
     "each",
     "per ",
+    "/mo",
+    "/month",
+    "/yr",
+    "tier 1",
+    "tier 2",
+    "tier 3",
+    "subscribe",
+    "subscription",
+    "example",
+    "sample",
     "override",
     "referral",
     "chargeback",
@@ -209,7 +219,7 @@ _AGGREGATE_DOC_WORDS = ("total", "totaled", "reported as", "sum ", "disbursed", 
 
 
 def _infer_sql_scope(sql_result: SqlQueryOutput, col: str) -> dict[str, Any]:
-    """Infer metric definition, gross/net basis, status filter, and cohort scope of a SQL column."""
+    """Infer metric definition, revenue stream, entity scope, gross/net basis, and status filter."""
     sql_low = (sql_result.sql or "").lower()
     tables_low = " ".join(sql_result.table_names).lower()
     c_low = col.lower()
@@ -240,11 +250,24 @@ def _infer_sql_scope(sql_result: SqlQueryOutput, col: str) -> dict[str, Any]:
         status_filter = "ALL_STATUSES"
 
     has_subset_filter = bool(re.search(r"\bwhere\b.*(?:agency_id|creator_id|month|2026-\d{2})", sql_low))
+    has_entity_cols = any(k in [c.lower() for c in sql_result.columns] for k in ("creator_id", "agency_id", "payout_id"))
+
+    if "super_crown" in sql_low:
+        rev_stream = "super_crown"
+    elif "mwi_gems" in sql_low:
+        rev_stream = "mwi_gems"
+    elif "subscription" in sql_low:
+        rev_stream = "subscription"
+    else:
+        rev_stream = "mixed_or_unspecified"
+
     return {
         "metric_kind": metric_kind,
         "basis": basis,
         "status_filter": status_filter,
         "has_subset_filter": has_subset_filter,
+        "has_entity_cols": has_entity_cols,
+        "rev_stream": rev_stream,
     }
 
 
@@ -278,19 +301,46 @@ def _are_metrics_compatible(
             f"(SQL {sql_scope['metric_kind']} vs doc {doc_kind})"
         )
 
-    # Period compatibility: if document is period-tagged and SQL period differs or is un-filtered transactions vs historical Q3 summary
+    # Period compatibility: disjoint quarters/months OR multi-quarter SQL vs single-quarter doc report
     doc_periods = set(dnum.get("periods") or [])
     if doc_periods and sql_periods and not (doc_periods & sql_periods):
         return False, f"NON_COMPARABLE_SCOPE: period mismatch (doc={sorted(doc_periods)} vs SQL={sorted(sql_periods)})"
+    doc_quarters = {p for p in doc_periods if p.startswith("q")}
+    sql_quarters = {p for p in sql_periods if p.startswith("q")}
+    if doc_quarters and sql_quarters and doc_quarters != sql_quarters:
+        return False, f"NON_COMPARABLE_SCOPE: period span mismatch (doc={sorted(doc_quarters)} vs SQL={sorted(sql_quarters)})"
     if "q3" in doc_periods and sql_scope["metric_kind"] == "transactions" and "q3" not in sql_periods:
         return False, "NON_COMPARABLE_SCOPE: period/entity mismatch (Q3 summary doc vs Q4/transactions ledger)"
     if "q3" in doc_periods and "group by" in (sql_result.sql or "").lower() and "q3" not in (sql_result.sql or "").lower() and not sql_periods:
         return False, "NON_COMPARABLE_SCOPE: period scope mismatch (Q3 doc report vs unfiltered multi-period SQL aggregate)"
 
-    # Reject policy thresholds, unit prices, caps, and non-aggregate numbers
+    # Unaggregated multi-table JOIN guard: cannot sum row-level joined columns as platform-wide aggregates
+    sql_low = (sql_result.sql or "").lower()
+    if "join " in sql_low and "sum(" not in sql_low and sql_scope["has_entity_cols"]:
+        return False, "NON_COMPARABLE_SCOPE: row-level JOIN query cannot be summed against platform-wide document totals"
+
+    # Reject unit pricing, subscription tiers (/mo), policy thresholds, caps, and non-aggregate numbers
     ctx = dnum.get("context", "")
+    if not col_is_pct and any(w in ctx for w in ("/mo", "/month", "/yr", "tier 1", "tier 2", "tier 3", "subscribe")):
+        return False, "NON_COMPARABLE_SCOPE: unit subscription/pricing tier figure vs aggregate SQL metric"
     if not col_is_pct and any(w in ctx for w in _POLICY_THRESHOLD_WORDS) and "total" not in ctx:
         return False, "NON_COMPARABLE_SCOPE: unit-price/threshold rule figure vs aggregate SQL metric"
+
+    # Revenue-stream compatibility check (e.g., doc subscription/Super-Crown stream vs mixed SQL transactions/payouts)
+    doc_stream = (
+        "super_crown" if ("super-crown" in ctx or "super_crown" in ctx)
+        else "subscription" if ("subscription" in ctx or "subscrib" in ctx)
+        else "mwi_gems" if ("mwi_gems" in ctx or "gems" in ctx)
+        else "unspecified"
+    )
+    if doc_stream != "unspecified" and sql_scope["rev_stream"] != "mixed_or_unspecified" and doc_stream != sql_scope["rev_stream"]:
+        return False, f"NON_COMPARABLE_SCOPE: revenue stream mismatch (SQL {sql_scope['rev_stream']} vs doc {doc_stream})"
+    if doc_stream != "unspecified" and sql_scope["rev_stream"] == "mixed_or_unspecified" and sql_scope["metric_kind"] == "payouts" and "payout" not in ctx:
+        return False, f"NON_COMPARABLE_SCOPE: single-stream doc figure ({doc_stream}) vs un-partitioned payouts SQL metric"
+
+    # Entity-scope guard (e.g., creator-level SQL rows CR-101 vs unrelated document narrative figures)
+    if sql_scope["has_entity_cols"] and not any(tok in ctx for tok in ("payout", "total")) and sql_scope["metric_kind"] == "transactions":
+        return False, "NON_COMPARABLE_SCOPE: creator/entity transaction rows vs non-matching document narrative"
 
     # Cohort / subset vs full-platform aggregate guard
     if dnum.get("cohort_subset") and not sql_scope["has_subset_filter"] and "payout" not in ctx:

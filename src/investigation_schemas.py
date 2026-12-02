@@ -104,7 +104,10 @@ class DeterministicAnalyticsResult(BaseModel):
 
 EvidenceClassification = Literal[
     "CONFIRMED",
+    "CONFIRMED_FACT",
+    "ANOMALY_DETECTED",
     "SUPPORTED",
+    "SUPPORTED_HYPOTHESIS",
     "INCONCLUSIVE",
     "NOT_SUPPORTED",
     "POLICY_ONLY",
@@ -207,6 +210,7 @@ class InvestigationState(TypedDict):
     security_summary: dict[str, Any] | None
     financial_summary: dict[str, Any] | None
     infrastructure_summary: dict[str, Any] | None
+    fraud_summary: dict[str, Any] | None
     reconciliation_coverage: str
     raw_evidence_count: int
     deduplicated_evidence_count: int

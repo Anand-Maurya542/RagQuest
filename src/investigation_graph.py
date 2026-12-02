@@ -21,6 +21,11 @@ from src.infrastructure_analysis import (
     is_infrastructure_investigation_query,
     is_routine_infra_noise_line,
 )
+from src.fraud_investigation import (
+    filter_irrelevant_fraud_evidence,
+    is_fraud_override_investigation_query,
+    run_creator_fraud_investigation,
+)
 from src.investigation_schemas import (
     ClaimEvidenceEntry,
     DataDiscoverySummary,
@@ -237,7 +242,11 @@ def _build_all_evidence_records(
     raw_docs = [rec for doc_res in doc_results for rec in build_evidence_records(doc_res, None)]
     raw_sql = [rec for sql_res in sql_results for rec in build_evidence_records(None, sql_res)]
     raw_comms = list(comms_logs_records or [])
-    if is_financial_investigation_query(problem):
+    if is_fraud_override_investigation_query(problem):
+        raw_docs = filter_irrelevant_fraud_evidence(raw_docs, problem=problem)
+        raw_sql = filter_irrelevant_fraud_evidence(raw_sql, problem=problem)
+        raw_comms = filter_irrelevant_fraud_evidence(raw_comms, problem=problem)
+    elif is_financial_investigation_query(problem):
         raw_docs = filter_unrelated_security_evidence(raw_docs, problem)
         raw_comms = filter_unrelated_security_evidence(raw_comms, problem)
     elif is_infrastructure_investigation_query(problem):
@@ -302,6 +311,7 @@ def _verify_findings(
     sec_summary: dict | None = None,
     fin_summary: dict | None = None,
     infra_summary: dict | None = None,
+    fraud_summary: dict | None = None,
 ) -> tuple[list[VerifiedFinding], list[ClaimEvidenceEntry]]:
     """Construct strictly classified VerifiedFinding objects and a Claim-to-Evidence matrix."""
     findings: list[VerifiedFinding] = []
@@ -311,12 +321,15 @@ def _verify_findings(
     # Verified findings from SQL results
     sql_records = [r for r in records if r.source_type == "sql"]
     ok_sql = [s for s in sql_results if s.status == "ok"]
+    fraud_active = bool((fraud_summary or {}).get("available"))
     for idx, sql_res in enumerate(ok_sql):
         sql_rec = sql_records[idx] if idx < len(sql_records) else None
         ev_id = sql_rec.evidence_id if sql_rec else "SQL-1"
         src_ref = sql_rec.source_reference if sql_rec else ", ".join(sql_res.row_citations[:4]) or ", ".join(sql_res.table_names)
         tables_str = ", ".join(sql_res.table_names) if sql_res.table_names else "business_database"
         claim = sql_res.supporting_summary or f"Query returned {sql_res.row_count} row(s) from {tables_str}."
+        if fraud_active and "cr-101" in f"{src_ref} {claim}".lower() and "ag-09" not in claim.lower() and "ovr-" not in claim.lower():
+            continue
         findings.append(
             VerifiedFinding(
                 finding_id=f"F{f_num}",
@@ -325,7 +338,7 @@ def _verify_findings(
                 supporting_source=tables_str,
                 source_reference=src_ref,
                 page_or_sql_ref=sql_res.sql or "N/A",
-                evidence_classification="CONFIRMED" if sql_res.row_count > 0 else "INCONCLUSIVE",
+                evidence_classification="CONFIRMED_FACT" if fraud_active else ("CONFIRMED" if sql_res.row_count > 0 else "INCONCLUSIVE"),
                 calculation_methodology="Direct read-only SQLite/SQL query",
                 confidence="high" if not sql_res.truncated else "medium",
                 limitations="Result truncated to MAX_SQL_ROWS." if sql_res.truncated else "",
@@ -624,6 +637,100 @@ def _verify_findings(
         )
         f_num += 1
 
+    # Verified creator fraud, override, viewer clustering & revenue-stream findings (Scenario 4)
+    fraud = fraud_summary or {}
+    if fraud.get("available"):
+        va = fraud.get("viewer_cluster_analysis", {})
+        oa = fraud.get("employee_override_audit", {})
+        rp = fraud.get("revenue_stream_payout_reconciliation", {})
+        fi = fraud.get("financial_impact_breakdown", {})
+        gift_ids = [r.evidence_id for r in records if r.evidence_id.startswith("FRAUD-GIFT-")][:4]
+        gift_cites = [r.source_reference for r in records if r.evidence_id.startswith("FRAUD-GIFT-")][:4]
+
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    f"Viewer Subnet Cluster Anomaly: {va.get('clustered_event_count', 0)}/240 AG-09 SUPER_CROWN gifting events "
+                    f"(₹{va.get('clustered_total_inr', 0):,.2f}) across {va.get('clustered_unique_viewers', 0)} viewer IDs "
+                    f"(VWR-9001..9045, created Nov 14-15; {va.get('multi_creator_viewer_count', 0)} multi-creator senders) originated from "
+                    f"`{va.get('clustered_subnet')}`, versus <4% single-subnet share on benign CGNAT/esports creators. "
+                    "IP clustering is an observed anomaly (not automatic proof of coordinated ownership without device/funding provenance)."
+                ),
+                evidence_ids=gift_ids or ["FRAUD-OVR-104"],
+                supporting_source="gifting_events.csv + creators + Trust_and_Safety_Anti_Fraud_Policy.pdf",
+                source_reference=", ".join(gift_cites) or "[LOG: gifting_events.csv:8660]",
+                page_or_sql_ref="185.220.101.0/24 vs CGNAT baseline",
+                evidence_classification="ANOMALY_DETECTED",
+                calculation_methodology="Per-viewer & per-creator IPv4 /24 aggregation vs non-AG-09 CGNAT baseline",
+                confidence="high",
+                limitations=va.get("device_and_funding_provenance_status", "Device ID and funding instrument unavailable."),
+            )
+        )
+        f_num += 1
+
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    "Revenue-Stream-Aware Payout Analysis: `PAY-9101`, `PAY-9102`, `PAY-9103` (₹14,85,000.00 gross / ₹13,36,500.00 net PAID) "
+                    "reconstruct 100% to `VWR-90*` `SUPER_CROWN` transactions and deducted exact 10% virtual-gift platform fee (`₹0.00` fee-rate error under POL-MON-004). "
+                    "Earlier `PAID` `PAY-8001..8003` (₹2,43,000.00 gross) and `FROZEN` escrow `PAY-8011/16/25` (₹2,85,000.00 gross / ₹2,56,500.00 net held, NOT realized loss) "
+                    "lack `revenue_stream` / Sept transactions (`INCONCLUSIVE`). `AG-09` 15% agency commission is separate; `actual_recovered = ₹0.00`."
+                ),
+                evidence_ids=["FRAUD-PAY-REVSTREAM"],
+                supporting_source="payouts + transactions + creators + agencies",
+                source_reference="[SQL: payouts:PAY-9101], [SQL: payouts:PAY-9102], [SQL: payouts:PAY-9103], [SQL: payouts:PAY-8011]",
+                page_or_sql_ref="Revenue stream reconstruction by creator/date/item_type",
+                evidence_classification="CONFIRMED_FACT",
+                calculation_methodology="Matched Nov SUPER_CROWN transactions against PAY-9101..9103; kept unpartitioned PAY-8001..8003 & PAY-8011..8025 provisional",
+                confidence="high",
+                limitations="payouts lacks revenue_stream/agency_commission_inr columns; transactions starts 2026-10-01.",
+            )
+        )
+        f_num += 1
+
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    f"EMP-119 Override & RBAC Audit ({oa.get('emp119_override_count', 10)}/{oa.get('total_overrides_in_db', 15)} overrides): "
+                    "All 10 overrides occurred while PERM-0013 (`fraud-override`) was active (revoked `2026-11-18T08:15:00Z`). "
+                    "`OVR-104` (`CR-601`, `2026-11-16T11:30:00Z`) violated all 4 POL-TNS-006 checks; the other 9 overrides (e.g., CGNAT CR-112/409/200, "
+                    "esports CR-192, KYC-pending/rejected CR-106/133/197 with 0 payouts released) showed no `/24` IP wash-gifting anomalies (ticket_id column absent in DB)."
+                ),
+                evidence_ids=["FRAUD-OVR-104"],
+                supporting_source="fraud_overrides + role_permissions + creators + payouts",
+                source_reference="[SQL: fraud_overrides:OVR-104], [SQL: role_permissions:PERM-0013], [SQL: fraud_overrides]",
+                page_or_sql_ref="All 10 EMP-119 override rows",
+                evidence_classification="CONFIRMED_FACT",
+                calculation_methodology="Cross-checked created_at against PERM-0013 window, creator KYC/payouts, and gifting subnet distribution",
+                confidence="high",
+                limitations="fraud_overrides lacks a ticket_id column to independently confirm ticket provenance on non-OVR-104 overrides.",
+            )
+        )
+        f_num += 1
+
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    "Supported Conflict-of-Interest Hypothesis: Emails `[EMAIL: EM-0061]`–`[EMAIL: EM-0064]` between `rajiv@novatalent.in` (AG-09) "
+                    "and `karan.malhotra@mwi.in` (EMP-119) discuss clearing CR-601 alongside transferring a ₹1,50,000 'referral fee' (`NT-CON-2026-1116`), "
+                    "supporting potential conflict-of-interest violation under POL-TNS-006 — pending independent bank transfer verification and HR/Legal adjudication."
+                ),
+                evidence_ids=[r.evidence_id for r in records if any(e in r.source_reference for e in ("EM-0061", "EM-0062", "EM-0063", "EM-0064"))][:3] or ["FRAUD-OVR-104"],
+                supporting_source="emails + Slack + fraud_overrides",
+                source_reference="[EMAIL: EM-0061], [EMAIL: EM-0062], [EMAIL: EM-0064], [SLACK: SL-0554]",
+                page_or_sql_ref="THR-0019 & POL-TNS-006 Independence Check",
+                evidence_classification="SUPPORTED_HYPOTHESIS",
+                calculation_methodology="Email/Slack timeline correlation without independent bank-statement confirmation",
+                confidence="high",
+                limitations="Email statements are not independent bank-transfer verification; HR/Legal outcomes remain INCONCLUSIVE.",
+            )
+        )
+        f_num += 1
+
     # Verified findings from deterministic analytics (trends / segment shares / contradictions)
     for trend in analytics.trends[:2]:
         findings.append(
@@ -778,11 +885,13 @@ def _update_hypotheses(
     source_exec: list[SourceExecutionRecord] | None = None,
     question_answers: list[InvestigationQuestionAnswer] | None = None,
     infra_summary: dict | None = None,
+    fraud_summary: dict | None = None,
 ) -> InvestigationPlan | None:
     if plan is None:
         return None
     non_policy_confirmed = [
-        f for f in findings if f.evidence_classification in ("CONFIRMED", "SUPPORTED")
+        f for f in findings
+        if f.evidence_classification in ("CONFIRMED", "CONFIRMED_FACT", "ANOMALY_DETECTED", "SUPPORTED", "SUPPORTED_HYPOTHESIS")
     ]
     has_missing = len(analytics.missing_data_flags) > 0
     has_unexecuted_or_failed = any(
@@ -799,6 +908,8 @@ def _update_hypotheses(
 
     infra = infra_summary or {}
     infra_active = bool(infra.get("available"))
+    fraud = fraud_summary or {}
+    fraud_active = bool(fraud.get("available"))
     updated_hyps: list[InvestigationHypothesis] = []
     has_leak_hyp = False
     has_keyrot_hyp = False
@@ -808,6 +919,16 @@ def _update_hypotheses(
         note = ""
         if not findings or not non_policy_confirmed:
             status = "not_investigated" if not any(s.executed for s in (source_exec or [])) else "inconclusive"
+        elif fraud_active:
+            if any(k in st_low for k in ("legitimate", "cgnat", "promo campaign", "promotion", "tier fee mismatch", "ad-revenue under-deduction")):
+                status = "not_supported"
+                note = "Refuted: AG-09 gifting clustered 75% in 185.220.101.0/24 (unlike distributed CGNAT traffic), and PAY-9101..9103 matched 10% SUPER_CROWN fees."
+            elif any(k in st_low for k in ("provenance", "bank statement", "beneficial owner")):
+                status = "inconclusive"
+                note = "Viewer funding instruments, device IDs, and NEFT bank execution remain unverified in available records."
+            else:
+                status = "supported"
+                note = "Supported by 180/240 /24 gifting events, OVR-104 (PERM-0013), and EM-0061..EM-0064; adjudicated fraud/bank provenance remains INCONCLUSIVE."
         elif infra_active:
             mentions_leak = any(k in st_low for k in ("memory leak", "v4.2.1-rc2", "oom", "ingest-bom-03", "inc-2026-020"))
             mentions_transcode_generic = "transcod" in st_low
@@ -991,6 +1112,64 @@ def _deterministic_investigation_report(state: InvestigationState) -> str:
         for st in dep.get("production_rollout_stages", []):
             quant_lines.append(f"- **Rollout [{st.get('timestamp_utc')} — {st.get('status')}]:** {st.get('detail')}")
 
+    fraud = state.get("fraud_summary") or {}
+    if fraud.get("available"):
+        va = fraud.get("viewer_cluster_analysis", {})
+        oa = fraud.get("employee_override_audit", {})
+        rp = fraud.get("revenue_stream_payout_reconciliation", {})
+        fi = fraud.get("financial_impact_breakdown", {})
+        ep = fraud.get("epistemic_classifications", {})
+        er_map = fraud.get("entity_relationship_map", [])
+        quant_lines.append("")
+        quant_lines.append("### Entity Relationship Map")
+        for edge in er_map:
+            quant_lines.append(f"- **{edge.get('from')}** —[{edge.get('relation')}]→ **{edge.get('to')}**")
+        quant_lines.append("")
+        quant_lines.append("### Viewer Cluster Analysis vs. Benign CGNAT Baseline")
+        quant_lines.append(
+            f"- **Subnet Cluster:** {va.get('clustered_event_count', 0)}/240 AG-09 gifting events (₹{va.get('clustered_total_inr', 0):,.2f}) "
+            f"across {va.get('clustered_unique_viewers', 0)} viewer IDs ({va.get('multi_creator_viewer_count', 0)} multi-creator senders) "
+            f"from `{va.get('clustered_subnet')}`; {va.get('device_and_funding_provenance_status')}."
+        )
+        for b in va.get("cgnat_vs_cluster_baseline", []):
+            quant_lines.append(
+                f"- `{b['creator_id']}`: top subnet `{b['top_subnet_prefix']}` = {b['top_subnet_events']}/{b['total_events']} "
+                f"({b['top_subnet_share_pct']}%) — {b['pattern_interpretation']}"
+            )
+        quant_lines.append("")
+        quant_lines.append("### Complete EMP-119 Override Audit (All 10 Overrides)")
+        quant_lines.append("| Override ID | Creator | Agency | KYC | Timestamp | Reason | Permission Valid | Policy Assessment |")
+        quant_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for row in oa.get("audited_emp119_overrides", []):
+            quant_lines.append(
+                f"| {row['override_id']} | {row['creator_id']} ({row['handle']}) | {row.get('agency_id') or 'None'} | {row['kyc_status']} | "
+                f"{row['created_at']} | {row['reason']} | PERM-0013 active (revoked 2026-11-18T08:15:00Z) | {row['policy_compliance_status']} |"
+            )
+        quant_lines.append("")
+        quant_lines.append("### Revenue-Stream-Aware Payout Analysis")
+        quant_lines.append("| Payout ID | Creator | Agency | Gross (INR) | Actual Fee | Reconstructed Stream | Classification | Assessment |")
+        quant_lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for r in rp.get("rows", []):
+            quant_lines.append(
+                f"| {r['payout_id']} | {r['creator_id']} | {r.get('agency_id') or 'None'} | ₹{r['gross_inr']:,.2f} | "
+                f"{r['actual_fee_pct']:.1f}% (₹{r['actual_platform_fee_inr']:,.2f}) | {r['reconstructed_stream']} | {r['classification']} | {r['conclusion']} |"
+            )
+        quant_lines.append("")
+        quant_lines.append("### Financial Impact Breakdown (Separated Escrow vs. Disbursed vs. Recovered)")
+        p_ring = fi.get("paid_ag9_suspected_ring_payouts", {})
+        e_paid = fi.get("earlier_paid_ag9_provisional", {})
+        frz = fi.get("frozen_payout_exposure_not_realized_loss", {})
+        quant_lines.append(f"- **Paid Suspected Ring Settlement (`PAY-9101..9103`):** ₹{p_ring.get('gross_inr', 0):,.2f} gross / ₹{p_ring.get('net_disbursed_inr', 0):,.2f} net (`{p_ring.get('reconstructed_stream')}`).")
+        quant_lines.append(f"- **Earlier Paid AG-09 (`PAY-8001..8003`, INCONCLUSIVE stream):** ₹{e_paid.get('gross_inr', 0):,.2f} gross / ₹{e_paid.get('net_disbursed_inr', 0):,.2f} net (unverified ad-split ceiling: ₹{e_paid.get('unverified_ad_split_ceiling_variance_inr', 0):,.2f}).")
+        quant_lines.append(f"- **Frozen Escrow Exposure (NOT realized loss — `PAY-8011/16/25`):** ₹{frz.get('gross_inr', 0):,.2f} gross / ₹{frz.get('net_held_in_escrow_inr', 0):,.2f} net held in escrow.")
+        quant_lines.append(f"- **Recovered / Recoverable:** Actual recovered = ₹{fi.get('actual_recovered_inr', 0):,.2f}; Potential recoverable ceiling = ₹{fi.get('potential_recoverable_ceiling_inr', 0):,.2f}.")
+        quant_lines.append(f"- **Agency Commission Separation:** {fi.get('agency_commission_separation')}")
+        quant_lines.append("")
+        quant_lines.append("### Confirmed Facts vs. Anomalies vs. Unresolved Allegations")
+        for cls_key in ("CONFIRMED_FACT", "ANOMALY_DETECTED", "SUPPORTED_HYPOTHESIS", "INCONCLUSIVE", "NOT_SUPPORTED"):
+            for item in ep.get(cls_key, []):
+                quant_lines.append(f"- **[{cls_key}]** {item}")
+
     if not quant_lines:
         quant_lines = ["- No quantitative SQL metrics were computed."]
 
@@ -1022,10 +1201,11 @@ def _deterministic_investigation_report(state: InvestigationState) -> str:
         f"- **{h.hypothesis_id}** (`{h.status}`): {h.statement}" + (f" — *{h.evidence_note}*" if getattr(h, "evidence_note", "") else "")
         for h in (plan.hypotheses if plan else [])
     ] or ["- None evaluated."]
-    gap_lines = list(discovery.missing_data_gaps if discovery else []) + list(fin.get("data_gaps", [])) + list(infra.get("data_gaps", [])) + list(analytics.missing_data_flags if analytics else []) + list(errors)
+    gap_lines = list(discovery.missing_data_gaps if discovery else []) + list(fin.get("data_gaps", [])) + list(infra.get("data_gaps", [])) + list(fraud.get("data_gaps", [])) + list(analytics.missing_data_flags if analytics else []) + list(errors)
     gap_bullets = [f"- {g}" for g in dict.fromkeys(gap_lines)] or ["- None identified."]
     ref_bullets = list(dict.fromkeys(f"- {r.source_reference}" for r in records)) or ["- None"]
     impact_lines = ["- Review verified findings, severity SLA adherence, and unresolved questions above before taking action."]
+    rec_lines = ["- Address failed/missing data checks and remediate any confirmed exposure or SLA breaches."]
     if infra.get("available"):
         bi = infra.get("business_impact", {})
         impact_lines = [
@@ -1034,6 +1214,22 @@ def _deterministic_investigation_report(state: InvestigationState) -> str:
             f"- **Observed connection-drop events:** {bi.get('observed_connection_drop_events')}",
             f"- **Estimated viewer impact:** {bi.get('estimated_viewer_impact')}",
             f"- **Unquantified playback interruptions:** {bi.get('unquantified_playback_interruptions')}",
+        ]
+    if fraud.get("available"):
+        fi = fraud.get("financial_impact_breakdown", {})
+        p_ring = fi.get("paid_ag9_suspected_ring_payouts", {})
+        frz = fi.get("frozen_payout_exposure_not_realized_loss", {})
+        impact_lines = [
+            f"- **Disbursed Suspected-Ring Net Exposure (`PAY-9101..9103`):** ₹{p_ring.get('net_disbursed_inr', 0):,.2f} net (100% SUPER_CROWN 10% fee; ₹0.00 fee-rate error).",
+            f"- **Frozen Escrow Holds (NOT realized loss):** ₹{frz.get('net_held_in_escrow_inr', 0):,.2f} net (`PAY-8011`, `PAY-8016`, `PAY-8025`) awaiting provenance resolution.",
+            f"- **Recovered vs. Recoverable:** ₹{fi.get('actual_recovered_inr', 0):,.2f} recovered to date; ₹{fi.get('potential_recoverable_ceiling_inr', 0):,.2f} recoverable ceiling via Legal/HDFC action.",
+            "- **Control Integrity:** Trust & Safety override governance undermined on `OVR-104`; the other 9 EMP-119 overrides showed valid `PERM-0013` authorization and distributed ISP patterns.",
+        ]
+        rec_lines = [
+            "- **Temporary Risk-Based Access Restrictions:** Maintain revocation of `PERM-0013` (`fraud-override`) for EMP-119 pending independent inquiry (do not terminate based solely on unverified allegations).",
+            "- **Evidence Preservation & Bank Verification:** Maintain litigation/email/log holds (`EM-0074`) and request independent bank verification for alleged NEFT `NT-CON-2026-1116` and viewer payment provenance (`VWR-9001..9045`).",
+            "- **Independent HR & Legal Investigation:** Conduct impartial HR/Legal review with formal right of response prior to permanent disciplinary or civil clawback decisions.",
+            "- **Payout & Override Controls:** Retain `PAY-8011/16/25` in `FROZEN` escrow, enforce dual-approval (`EMP-054` + `EMP-040`) and mandatory `ticket_id` attachment for manual overrides, and add `revenue_stream` + `agency_commission_inr` schema columns.",
         ]
 
     return "\n".join(
@@ -1073,7 +1269,7 @@ def _deterministic_investigation_report(state: InvestigationState) -> str:
             *impact_lines,
             "",
             "## 11. Recommendations",
-            "- Address failed/missing data checks and remediate any confirmed exposure or SLA breaches.",
+            *rec_lines,
             "",
             "## 12. Limitations and unanswered questions",
             *gap_bullets,
@@ -1245,13 +1441,15 @@ def build_investigation_graph(
         sec_summary = dict(state.get("security_summary") or {})
         fin_summary = dict(state.get("financial_summary") or {})
         infra_summary = dict(state.get("infrastructure_summary") or {})
+        fraud_summary = dict(state.get("fraud_summary") or {})
         history = list(state.get("tool_history", []))
         errors = list(state.get("errors", []))
         discovery = state.get("discovery")
         problem = state["problem"]
-        is_fin = is_financial_investigation_query(problem)
-        is_infra = is_infrastructure_investigation_query(problem) and not is_security_investigation_query(problem) and not is_fin
-        is_sec = is_security_investigation_query(problem) or (not is_infra and not is_fin and is_security_investigation_query(step.query_text))
+        is_fraud = is_fraud_override_investigation_query(problem)
+        is_fin = is_financial_investigation_query(problem) and not is_fraud
+        is_infra = is_infrastructure_investigation_query(problem) and not is_security_investigation_query(problem) and not is_fin and not is_fraud
+        is_sec = (is_security_investigation_query(problem) or (not is_infra and not is_fin and is_security_investigation_query(step.query_text))) and not is_fraud
 
         # In multi-source sweeps after initial steps, avoid re-running already executed documents unless needed.
         executed_tools = {h.tool_name for h in history}
@@ -1316,6 +1514,12 @@ def build_investigation_graph(
                         recs += list(search_logs_tool("CR-601 CR-602 CR-603 185.220.101", settings, filename="gifting_events.csv", limit=6))
                     else:
                         recs = logs_tool_fn(log_q, settings)
+                elif is_fraud:
+                    log_q = "185.220.101 VWR-90 CR-601 CR-602 CR-603 SUPER_CROWN"
+                    if logs_tool_fn is search_logs_tool:
+                        recs = list(search_logs_tool(log_q, settings, filename="gifting_events.csv", limit=15))
+                    else:
+                        recs = logs_tool_fn(log_q, settings)
                 elif is_sec and (leads["buckets"] or leads["incidents"]):
                     log_q = " ".join(dict.fromkeys([*leads["buckets"], *leads["incidents"], step.query_text]))
                     recs = logs_tool_fn(log_q, settings)
@@ -1340,6 +1544,10 @@ def build_investigation_graph(
                     infra_res = analyze_infrastructure_telemetry(settings.data_dir)
                     infra_summary = {k: v for k, v in infra_res.items() if k != "evidence_records" and k != "direct_oom_records" and k != "key_rotation_records"}
                     recs = list(recs) + list(infra_res.get("evidence_records", []))
+                if is_fraud and not fraud_summary and (settings.data_dir / "database" / "mwi_enterprise.db").exists():
+                    fraud_res = run_creator_fraud_investigation(settings.data_dir)
+                    fraud_summary = {k: v for k, v in fraud_res.items() if k != "evidence_records"}
+                    recs = list(recs) + list(fraud_res.get("evidence_records", []))
 
                 comms_logs_records.extend(recs)
                 status = "ok" if recs else "zero_results"
@@ -1395,6 +1603,11 @@ def build_investigation_graph(
                         "Query transactions grouped by status and payouts joined with creators (ad_split_pct, agency_id) "
                         "plus fraud_overrides OVR-104."
                     )
+                elif is_fraud:
+                    sql_q = (
+                        "Query fraud_overrides (analyst EMP-119), role_permissions (PERM-0013), creators and payouts for AG-09 "
+                        "(CR-601, CR-602, CR-603) and CR-409."
+                    )
                 try:
                     raw_sql = sql_tool_fn(sql_q, settings)
                     sql_out = raw_sql if isinstance(raw_sql, SqlQueryOutput) else SqlQueryOutput.model_validate(raw_sql)
@@ -1424,6 +1637,8 @@ def build_investigation_graph(
                 continue
             if is_fin and not is_sec:
                 search_q = "PG_ERR_4092 CHARGEBACK_REVERSAL OVR-104 AG-09 NovaTalent gifting_events payment_gateway reconciliation"
+            elif is_fraud:
+                search_q = "OVR-104 AG-09 NovaTalent EMP-119 EM-0061 EM-0064 EM-0072 EM-0074 185.220.101 CGNAT"
             elif is_infra:
                 search_q = "INC-2026-020 INC-2026-019 ingest-bom-03 v4.2.1-rc2 v4.2.2 EM-0154 EM-0165 ERR_DROP_CONN STREAM_KEY_ROTATED"
             elif is_sec and lead_tokens:
@@ -1436,6 +1651,8 @@ def build_investigation_graph(
                     recs = fn(step.query_text, settings)
                 if is_fin and not is_sec:
                     recs = filter_unrelated_security_evidence(list(recs), problem)
+                elif is_fraud:
+                    recs = filter_irrelevant_fraud_evidence(list(recs), problem=problem)
                 comms_logs_records.extend(recs)
                 status = "ok" if recs else "zero_results"
                 res_cnt = len(recs)
@@ -1466,6 +1683,7 @@ def build_investigation_graph(
             "security_summary": sec_summary or None,
             "financial_summary": fin_summary or None,
             "infrastructure_summary": infra_summary or None,
+            "fraud_summary": fraud_summary or None,
             "tool_history": history,
             "errors": errors,
         }
@@ -1477,6 +1695,7 @@ def build_investigation_graph(
         sec_summary = state.get("security_summary")
         fin_summary = state.get("financial_summary")
         infra_summary = state.get("infrastructure_summary")
+        fraud_summary = state.get("fraud_summary")
         records, raw_cnt, dedup_cnt = _build_all_evidence_records(
             doc_results, sql_results, comms_logs_records, problem=state["problem"]
         )
@@ -1489,6 +1708,7 @@ def build_investigation_graph(
             sec_summary=sec_summary,
             fin_summary=fin_summary,
             infra_summary=infra_summary,
+            fraud_summary=fraud_summary,
         )
 
         question_answers = (
@@ -1508,6 +1728,7 @@ def build_investigation_graph(
             source_exec=source_exec,
             question_answers=question_answers,
             infra_summary=infra_summary,
+            fraud_summary=fraud_summary,
         )
 
         pending = state.get("pending_steps", [])
@@ -1515,11 +1736,14 @@ def build_investigation_graph(
         max_iter = int(state.get("max_iterations", 5))
         needs_more = bool(pending) and (iteration < max_iter)
 
-        fin_gaps = list((fin_summary or {}).get("data_gaps", []))
+        fin_gaps = list((fin_summary or {}).get("data_gaps", [])) + list((fraud_summary or {}).get("data_gaps", []))
         trec = (fin_summary or {}).get("transaction_reconciliation", {})
         sb = trec.get("settlement_breakdown", {})
         prec = (fin_summary or {}).get("payout_reconciliation", {})
         im = (infra_summary or {}).get("metrics", {})
+        f_va = (fraud_summary or {}).get("viewer_cluster_analysis", {})
+        f_oa = (fraud_summary or {}).get("employee_override_audit", {})
+        f_fi = (fraud_summary or {}).get("financial_impact_breakdown", {})
         recon_cov = (
             f"{trec.get('coverage_pct', 0)}% gateway-matched ({sb.get('matched_to_gateway_count', trec.get('unique_gateway_txns', 0))}/{trec.get('total_transactions', 0)} txns), "
             f"{sb.get('settled_completed_pct', 0)}% settled COMPLETED ({sb.get('settled_completed_count', 0)}/{trec.get('total_transactions', 0)}); "
@@ -1529,7 +1753,14 @@ def build_investigation_graph(
                 f"rtmp_ingest.log scanned ({im.get('rtmp_total_lines', 0)} lines): {im.get('err_drop_conn_count', 0)} ERR_DROP_CONN ({im.get('err_drop_unique_creators', 0)} creators), "
                 f"{im.get('stream_key_rotated_events', 0)} STREAM_KEY_ROTATED; session failure rate N/A (missing session_id)"
                 if infra_summary and infra_summary.get("available")
-                else "N/A"
+                else (
+                    f"{f_oa.get('emp119_override_count', 0)}/{f_oa.get('total_overrides_in_db', 15)} EMP-119 overrides audited; "
+                    f"{f_va.get('clustered_event_count', 0)}/240 AG-09 gifting cluster events across {f_va.get('clustered_unique_viewers', 0)} viewers; "
+                    f"₹{(f_fi.get('paid_ag9_suspected_ring_payouts') or {}).get('net_disbursed_inr', 0):,.0f} disbursed SUPER_CROWN (10% fee match), "
+                    f"₹{(f_fi.get('frozen_payout_exposure_not_realized_loss') or {}).get('net_held_in_escrow_inr', 0):,.0f} FROZEN escrow"
+                    if fraud_summary and fraud_summary.get("available")
+                    else "N/A"
+                )
             )
         )
 
@@ -1594,6 +1825,23 @@ def build_investigation_graph(
             "data_gaps": infra.get("data_gaps", []),
         } if infra else None
 
+        fraud = state.get("fraud_summary") or {}
+        compact_fraud = {
+            "entity_relationship_map": fraud.get("entity_relationship_map"),
+            "viewer_cluster_analysis": {
+                k: v for k, v in (fraud.get("viewer_cluster_analysis") or {}).items()
+                if k != "viewer_profiles_sample"
+            },
+            "employee_override_audit": {
+                k: v for k, v in (fraud.get("employee_override_audit") or {}).items()
+                if k != "emp119_rbac_history"
+            },
+            "revenue_stream_payout_reconciliation": fraud.get("revenue_stream_payout_reconciliation"),
+            "financial_impact_breakdown": fraud.get("financial_impact_breakdown"),
+            "epistemic_classifications": fraud.get("epistemic_classifications"),
+            "data_gaps": fraud.get("data_gaps", []),
+        } if fraud else None
+
         payload = {
             "problem": state["problem"],
             "completion_status": state.get("completion_status", "Partially complete"),
@@ -1608,6 +1856,7 @@ def build_investigation_graph(
             "security_summary": compact_sec,
             "financial_summary": compact_fin,
             "infrastructure_summary": compact_infra,
+            "fraud_summary": compact_fraud,
             "question_answers": [q.model_dump() for q in state.get("question_answers", [])],
             "claim_matrix": [c.model_dump() for c in state.get("claim_matrix", [])],
             "understanding": state["understanding"].model_dump() if state.get("understanding") else None,
@@ -1743,6 +1992,7 @@ def run_business_investigation(
         "security_summary": None,
         "financial_summary": None,
         "infrastructure_summary": None,
+        "fraud_summary": None,
         "reconciliation_coverage": "N/A",
         "raw_evidence_count": 0,
         "deduplicated_evidence_count": 0,

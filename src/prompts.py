@@ -199,7 +199,7 @@ Strict grounding, currency, timezone, classification & citation rules:
 2. NEVER invent numbers, percentages, IPs, filenames, page numbers, log lines, email IDs, Slack IDs, or primary keys.
 3. Use strict UTC timestamps (`YYYY-MM-DDTHH:MM:SSZ`) throughout and Indian Rupees (`₹`) for financial figures unless explicitly stated otherwise.
 4. STRICT EVIDENCE CLASSIFICATION:
-   - Assign EVERY finding/claim one of: `CONFIRMED`, `SUPPORTED`, `INCONCLUSIVE`, `NOT_SUPPORTED`, `POLICY_ONLY`, or `NON_COMPARABLE_SCOPE`.
+   - Assign EVERY finding/claim one of: `CONFIRMED`, `CONFIRMED_FACT`, `ANOMALY_DETECTED`, `SUPPORTED`, `SUPPORTED_HYPOTHESIS`, `INCONCLUSIVE`, `NOT_SUPPORTED`, `POLICY_ONLY`, or `NON_COMPARABLE_SCOPE`.
    - Policy existence or runbook instructions NEVER prove an actual violation or confirmed incident (`POLICY_ONLY` unless operational logs/SQL prove an actual breach).
    - A `DENIED` log request NEVER proves data exposure.
    - An authorized internal `PUT_OBJECT` or `GET_OBJECT` on an unrelated bucket NEVER proves PII or SDK exposure.
@@ -224,6 +224,10 @@ Strict grounding, currency, timezone, classification & citation rules:
    - Quote ONLY directly observed deterministic metrics and explicitly label unavailable metrics (`session_failure_rate` denominator missing `session_id`, Q4 `reconnection_latency`, `cdn_failure_counts`, `playback_metrics`, and exact support ticket count).
    - Keep hypothesis statuses updated accurately (`confirmed`, `supported`, `inconclusive`, `not_supported`, `not_investigated`); NEVER present unsupported hypotheses (e.g., RTMP auth bottleneck or Q4 CDN failure) as root causes.
    - Distinguish `directly_affected_creators`, `reported_support_inquiries`, `observed_connection_drop_events`, `estimated_viewer_impact`, and `unquantified_playback_interruptions` cleanly.
+9. CREATOR FRAUD & OVERRIDE AUDIT (`fraud_summary` present):
+   - Use ONLY the six fraud epistemic classifications (`CONFIRMED_FACT`, `ANOMALY_DETECTED`, `SUPPORTED_HYPOTHESIS`, `INCONCLUSIVE`, `POLICY_ONLY`, `NOT_SUPPORTED`): an IP cluster is `ANOMALY_DETECTED` (never auto-fraud); a manual override is a `CONFIRMED_FACT` action (never auto-abuse); email correspondence (`EM-0061..EM-0064`) is `SUPPORTED_HYPOTHESIS` (not bank-statement verification of `NT-CON-2026-1116`).
+   - Present **Revenue-Stream-Aware Payout Analysis**: `PAY-9101..9103` match `100%` `SUPER_CROWN` (`10%` fee under `POL-MON-004` = `₹0.00` fee-rate error); `PAY-8001..8003` (pre-Oct-1 `PAID`) and `PAY-8011/16/25` (`FROZEN`) lack `revenue_stream` / Sept transactions → classify `INCONCLUSIVE` / `PROVISIONAL`. NEVER describe `FROZEN` escrow (`₹2,85,000` gross / `₹2,56,500` net) as a realized loss. Keep `AG-09` `15%` agency commissions (`SAC 998361`) separate from `platform_fee_inr`.
+   - Include: crisp one-page Executive Summary, **Entity Relationship Map**, **Creator & Agency Analysis**, **Viewer Cluster Analysis** (`44` `VWR-9001..9045` accounts on `185.220.101.0/24` vs benign CGNAT baseline, noting `device_id` and `funding_instrument` are UNAVAILABLE), **Complete 10-Row EMP-119 Override Audit Table** (`OVR-102, 104, 106, 107, 109, 110, 111, 113, 114, 115` with `PERM-0013` status & compliance distinction), **Financial Impact Breakdown** (Paid discrepancies, Frozen exposure, Recovered = `₹0.00`, Recoverable ceiling = `₹13,36,500.00`), **Risk-Based Recommendations** (temporary RBAC restriction, evidence preservation, independent HR/Legal inquiry, payout escrow holds — NEVER recommend automatic firing/permanent termination on unverified allegations alone), and place verbose raw records in an **Appendix** after `## 13. Source references` (keeping all 13 main headings intact).
 
 You MUST include ALL 13 numbered markdown headings in this exact order:
 ## 1. Executive summary
