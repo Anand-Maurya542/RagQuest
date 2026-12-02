@@ -165,6 +165,8 @@ def run_deterministic_analytics(
     correlations: list[dict] = []
     missing_flags: list[str] = []
     contradictions: list[str] = []
+    non_comparable_scopes: list[dict] = []
+    seen_nc: set[tuple[str, str, str]] = set()
 
     for doc_res in document_results:
         if doc_res.status == "empty":
@@ -284,7 +286,7 @@ def run_deterministic_analytics(
                             }
                         )
 
-    # Cross-source numeric contradictions via existing Milestone 3 analyzer
+    # Cross-source numeric contradictions & NON_COMPARABLE_SCOPE pairs via Milestone 3 analyzer
     for doc_res in document_results:
         for sql_res in sql_results:
             recs = build_evidence_records(doc_res, sql_res)
@@ -292,6 +294,11 @@ def run_deterministic_analytics(
             for conflict in ea.conflicts:
                 if conflict not in contradictions:
                     contradictions.append(conflict)
+            for nc in getattr(ea, "non_comparable_comparisons", []):
+                sig = (str(nc.get("sql_column")), str(nc.get("document_source")), str(nc.get("document_raw")))
+                if sig not in seen_nc and len(non_comparable_scopes) < 10:
+                    seen_nc.add(sig)
+                    non_comparable_scopes.append(nc)
 
     return DeterministicAnalyticsResult(
         period_comparisons=period_comparisons,
@@ -302,4 +309,5 @@ def run_deterministic_analytics(
         correlations=correlations,
         missing_data_flags=missing_flags,
         contradictions=contradictions,
+        non_comparable_scopes=non_comparable_scopes,
     )

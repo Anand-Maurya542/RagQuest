@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import re
 
+from src.comms_logs import get_five_source_availability
 from src.config import Settings
 from src.investigation_schemas import DataDiscoverySummary, ProblemUnderstanding
 from src.models import TableSchemaInfo
 from src.sql_schema import inspect_business_schema
+from src.sqlite_executor import get_sqlite_path, inspect_sqlite_schema
 from src.vector_store import get_index_stats
 
 _DATE_RANGE_RE = re.compile(r"(20\d{2}|19\d{2})[-/](\d{1,2})")
@@ -81,19 +83,39 @@ def discover_available_data(
     if chunk_count == 0:
         missing_gaps.append("No unstructured documents are indexed in pgvector.")
 
+    # Discover all 5 sources dynamically from the workspace data directory & SQLite.
     try:
-        sql_tables_info = schema_fn(settings, sample_limit=3)
+        five_avail = get_five_source_availability(settings)
+    except Exception:
+        five_avail = {}
+
+    sqlite_path = get_sqlite_path(settings)
+    try:
+        if schema_fn is inspect_business_schema and sqlite_path.exists():
+            sql_tables_info = inspect_sqlite_schema(sqlite_path, sample_limit=3)
+        else:
+            sql_tables_info = schema_fn(settings, sample_limit=3)
     except Exception as exc:
         sql_tables_info = []
         missing_gaps.append(f"SQL schema inspection failed during discovery: {exc}")
 
     if not sql_tables_info:
-        missing_gaps.append(f"No structured business tables loaded in schema '{settings.sql_schema_name}'.")
+        missing_gaps.append(f"No structured business tables loaded in schema '{settings.sql_schema_name}' or SQLite.")
 
     sql_summary: list[dict] = []
     searchable_catalog_tokens: set[str] = set()
     for src in doc_sources:
         searchable_catalog_tokens.update(str(src.get("source", "")).lower().replace("_", " ").replace(".", " ").split())
+
+    log_files = list(five_avail.get("logs", {}).get("breakdown", []))
+    for lf in log_files:
+        searchable_catalog_tokens.update(str(lf.get("file", "")).lower().replace("_", " ").replace(".", " ").split())
+    if five_avail.get("logs", {}).get("available"):
+        searchable_catalog_tokens.update({"logs", "log", "rtmp", "acl", "gateway", "infra"})
+    if five_avail.get("emails", {}).get("available"):
+        searchable_catalog_tokens.update({"email", "emails", "mail", "attachment", "dmca"})
+    if five_avail.get("slack", {}).get("available"):
+        searchable_catalog_tokens.update({"slack", "messages", "channel", "thread"})
 
     for tbl in sql_tables_info:
         sql_summary.append(
@@ -139,6 +161,12 @@ def discover_available_data(
         chunk_count=chunk_count,
         sql_tables=sql_summary,
         table_relationships=relationships,
+        log_files=log_files,
+        email_count=int(five_avail.get("emails", {}).get("emails", 0)),
+        email_attachment_count=int(five_avail.get("emails", {}).get("attachments", 0)),
+        slack_message_count=int(five_avail.get("slack", {}).get("messages", 0)),
+        slack_channel_count=int(five_avail.get("slack", {}).get("channels", 0)),
+        source_availability=five_avail,
         missing_data_gaps=missing_gaps,
         data_quality_issues=quality_issues,
     )

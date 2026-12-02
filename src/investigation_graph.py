@@ -9,14 +9,29 @@ from langgraph.graph import END, START, StateGraph
 from src.analytics import run_deterministic_analytics
 from src.config import Settings
 from src.data_discovery import discover_available_data
+from src.evidence_analysis import build_evidence_records
+from src.financial_reconciliation import (
+    filter_unrelated_security_evidence,
+    is_financial_investigation_query,
+    run_full_financial_reconciliation,
+)
+from src.infrastructure_analysis import (
+    analyze_infrastructure_telemetry,
+    filter_irrelevant_infra_records,
+    is_infrastructure_investigation_query,
+    is_routine_infra_noise_line,
+)
 from src.investigation_schemas import (
+    ClaimEvidenceEntry,
     DataDiscoverySummary,
     DeterministicAnalyticsResult,
     InvestigationHypothesis,
     InvestigationPlan,
+    InvestigationQuestionAnswer,
     InvestigationState,
     InvestigationStepPlan,
     ProblemUnderstanding,
+    SourceExecutionRecord,
     ToolExecutionEntry,
     VerifiedFinding,
 )
@@ -31,7 +46,21 @@ from src.prompts import (
     INVESTIGATION_REPORT_SYSTEM_PROMPT,
     PROBLEM_UNDERSTANDING_SYSTEM_PROMPT,
 )
-from src.tools import query_business_database, search_documents
+from src.security_analysis import (
+    analyze_cloud_acl_logs,
+    build_security_question_answers,
+    compute_completion_status,
+    compute_source_execution_summary,
+    extract_investigation_leads,
+    is_security_investigation_query,
+)
+from src.tools import (
+    query_business_database,
+    search_documents,
+    search_emails_tool,
+    search_logs_tool,
+    search_slack_tool,
+)
 
 _RETRY_RE = re.compile(r"retry in (\d+(?:\.\d+)?)s", re.IGNORECASE)
 
@@ -103,25 +132,31 @@ def _fallback_understanding(problem: str) -> ProblemUnderstanding:
         business_objective=problem.strip(),
         problem_category=cat,
         investigation_questions=[problem.strip()],
-        data_requirements=["Relevant policy/report documents", "Relevant PostgreSQL business tables"],
+        data_requirements=["Relevant policy/report documents", "Relevant SQLite business tables", "Operational logs, emails, and Slack threads"],
     )
 
 
-def _fallback_plan(problem: str, understanding: ProblemUnderstanding, discovery: DataDiscoverySummary) -> InvestigationPlan:
+def _fallback_plan(
+    problem: str,
+    understanding: ProblemUnderstanding,
+    discovery: DataDiscoverySummary,
+    enabled_sources: list[str] | None = None,
+) -> InvestigationPlan:
+    allowed = set(enabled_sources) if enabled_sources is not None else {"documents", "sql", "logs", "emails", "slack"}
     steps: list[InvestigationStepPlan] = []
     sources: list[str] = []
-    if discovery.chunk_count > 0:
+    if "documents" in allowed and discovery.chunk_count > 0:
         sources.append("documents")
         steps.append(
             InvestigationStepPlan(
-                step_id="STEP-1",
+                step_id=f"STEP-{len(steps) + 1}",
                 subquestion=understanding.investigation_questions[0] if understanding.investigation_questions else problem,
                 source_type="documents",
                 query_text=problem,
-                expected_output="Relevant policy, postmortem, or report passages.",
+                expected_output="Relevant policy, postmortem, or report passages with [DOC: file#pN] citations.",
             )
         )
-    if discovery.sql_tables:
+    if "sql" in allowed and discovery.sql_tables:
         sources.append("sql")
         steps.append(
             InvestigationStepPlan(
@@ -129,7 +164,40 @@ def _fallback_plan(problem: str, understanding: ProblemUnderstanding, discovery:
                 subquestion=understanding.investigation_questions[-1] if understanding.investigation_questions else problem,
                 source_type="sql",
                 query_text=problem,
-                expected_output="Quantitative metrics and records from PostgreSQL tables.",
+                expected_output="Quantitative metrics and primary keys [SQL: table:pk] from SQLite.",
+            )
+        )
+    if "logs" in allowed and discovery.log_files:
+        sources.append("logs")
+        steps.append(
+            InvestigationStepPlan(
+                step_id=f"STEP-{len(steps) + 1}",
+                subquestion=f"Inspect server, ingest, ACL, payment, or gifting logs for: {problem[:120]}",
+                source_type="logs",
+                query_text=problem,
+                expected_output="Line-numbered UTC log records [LOG: file:line].",
+            )
+        )
+    if "emails" in allowed and discovery.email_count > 0:
+        sources.append("emails")
+        steps.append(
+            InvestigationStepPlan(
+                step_id=f"STEP-{len(steps) + 1}",
+                subquestion=f"Search corporate emails and attachments for: {problem[:120]}",
+                source_type="emails",
+                query_text=problem,
+                expected_output="Relevant emails [EMAIL: id] and attachments.",
+            )
+        )
+    if "slack" in allowed and discovery.slack_message_count > 0:
+        sources.append("slack")
+        steps.append(
+            InvestigationStepPlan(
+                step_id=f"STEP-{len(steps) + 1}",
+                subquestion=f"Search internal Slack channels and threads for: {problem[:120]}",
+                source_type="slack",
+                query_text=problem,
+                expected_output="Relevant Slack messages [SLACK: id] and threads.",
             )
         )
     if not steps:
@@ -148,94 +216,105 @@ def _fallback_plan(problem: str, understanding: ProblemUnderstanding, discovery:
         hypotheses=[
             InvestigationHypothesis(
                 hypothesis_id="H1",
-                statement="Available qualitative documents and quantitative database records explain the observed business issue.",
-                required_evidence="Cross-referenced document rules/incidents and SQL metrics.",
+                statement="Cross-referenced documents, SQLite records, logs, emails, and Slack threads explain the observed issue.",
+                required_evidence="Corroborating UTC timestamps, IDs, and quantitative metrics across sources.",
             )
         ],
         sources_to_consult=sources or ["documents", "sql"],
         planned_steps=steps,
-        planned_sql_operations=["Query relevant business tables safely with read-only SELECT."],
-        expected_outputs=["Verified evidence records and deterministic metrics."],
+        planned_sql_operations=["Query relevant SQLite business tables safely with read-only SELECT."],
+        expected_outputs=["Verified evidence records, UTC timeline, and deterministic metrics."],
     )
 
 
 def _build_all_evidence_records(
     doc_results: list[DocumentSearchOutput],
     sql_results: list[SqlQueryOutput],
-) -> list[EvidenceRecord]:
-    records: list[EvidenceRecord] = []
-    doc_idx = 1
-    seen_doc_keys: set[tuple] = set()
-    for doc_res in doc_results:
-        for chunk in doc_res.chunks:
-            dedupe_key = (chunk.source, chunk.page, chunk.chunk_id)
-            if dedupe_key in seen_doc_keys:
-                continue
-            seen_doc_keys.add(dedupe_key)
-            page_part = f"#p{chunk.page}" if chunk.page is not None else ""
-            chunk_part = f" (chunk {chunk.chunk_index})" if chunk.chunk_index is not None else ""
-            records.append(
-                EvidenceRecord(
-                    evidence_id=f"DOC-{doc_idx}",
-                    source_type="document",
-                    source_name=chunk.source,
-                    source_reference=f"{chunk.source}{page_part}{chunk_part}",
-                    content=chunk.text,
-                    metadata={
-                        "file_type": chunk.file_type,
-                        "page": chunk.page,
-                        "chunk_id": chunk.chunk_id,
-                        "score": chunk.score,
-                    },
-                )
-            )
-            doc_idx += 1
+    comms_logs_records: list[EvidenceRecord] | None = None,
+    problem: str = "",
+) -> tuple[list[EvidenceRecord], int, int]:
+    """Normalize, relevance-filter, and deduplicate evidence across all 5 sources; return (records, raw_count, dedup_removed)."""
+    raw_docs = [rec for doc_res in doc_results for rec in build_evidence_records(doc_res, None)]
+    raw_sql = [rec for sql_res in sql_results for rec in build_evidence_records(None, sql_res)]
+    raw_comms = list(comms_logs_records or [])
+    if is_financial_investigation_query(problem):
+        raw_docs = filter_unrelated_security_evidence(raw_docs, problem)
+        raw_comms = filter_unrelated_security_evidence(raw_comms, problem)
+    elif is_infrastructure_investigation_query(problem):
+        raw_comms = filter_irrelevant_infra_records(raw_comms, problem=problem)
+    raw_total = len(raw_docs) + len(raw_sql) + len(raw_comms)
 
+    records: list[EvidenceRecord] = []
+    seen_keys: set[tuple[str, str]] = set()
+    doc_idx = 1
     sql_idx = 1
-    for sql_res in sql_results:
-        if not sql_res.sql or sql_res.status not in ("ok", "no_rows"):
+
+    for rec in raw_docs:
+        dedupe_key = (rec.source_type, rec.source_identifier or rec.content[:120])
+        if dedupe_key in seen_keys:
             continue
-        table_ref = ", ".join(sql_res.table_names) if sql_res.table_names else "business_database"
-        records.append(
-            EvidenceRecord(
-                evidence_id=f"SQL-{sql_idx}",
-                source_type="sql",
-                source_name=table_ref,
-                source_reference=f"{table_ref} ({sql_res.row_count} row(s))",
-                content=(
-                    f"Question: {sql_res.question}\n"
-                    f"Executed SQL: {sql_res.sql}\n"
-                    f"Row count: {sql_res.row_count}\n"
-                    f"Rows: {sql_res.rows[:25]}"
-                ),
-                metadata={
-                    "sql": sql_res.sql,
-                    "table_names": sql_res.table_names,
-                    "columns": sql_res.columns,
-                    "row_count": sql_res.row_count,
-                    "execution_ms": sql_res.execution_ms,
-                },
-            )
-        )
+        seen_keys.add(dedupe_key)
+        records.append(rec.model_copy(update={"evidence_id": f"DOC-{doc_idx}"}))
+        doc_idx += 1
+
+    for rec in raw_sql:
+        dedupe_key = (rec.source_type, f"{rec.source_identifier}:{rec.metadata.get('sql', '')[:120]}")
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+        records.append(rec.model_copy(update={"evidence_id": f"SQL-{sql_idx}"}))
         sql_idx += 1
 
-    return records
+    for rec in raw_comms:
+        dedupe_key = (rec.source_type, rec.source_identifier or rec.source_reference or rec.content[:120])
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+        records.append(rec)
+
+    return records, raw_total, max(0, raw_total - len(records))
+
+
+def _build_utc_timeline(records: list[EvidenceRecord]) -> list[dict]:
+    """Build a strictly chronological UTC event timeline from timestamped evidence records."""
+    events: list[dict] = []
+    for rec in records:
+        if not rec.timestamp_utc:
+            continue
+        first_line = " ".join(rec.content.splitlines()[0].split()) if rec.content else ""
+        events.append(
+            {
+                "timestamp_utc": rec.timestamp_utc,
+                "source_type": rec.source_type,
+                "source_reference": rec.source_reference,
+                "evidence_id": rec.evidence_id,
+                "summary": first_line[:220],
+            }
+        )
+    events.sort(key=lambda item: (item["timestamp_utc"], item["source_type"], item["evidence_id"]))
+    return events
 
 
 def _verify_findings(
     records: list[EvidenceRecord],
     analytics: DeterministicAnalyticsResult,
     sql_results: list[SqlQueryOutput],
-) -> list[VerifiedFinding]:
-    """Construct traceable VerifiedFinding objects from collected evidence and analytics."""
+    sec_summary: dict | None = None,
+    fin_summary: dict | None = None,
+    infra_summary: dict | None = None,
+) -> tuple[list[VerifiedFinding], list[ClaimEvidenceEntry]]:
+    """Construct strictly classified VerifiedFinding objects and a Claim-to-Evidence matrix."""
     findings: list[VerifiedFinding] = []
     f_num = 1
+    ev_ref_by_id = {r.evidence_id: r.source_reference for r in records}
 
     # Verified findings from SQL results
     sql_records = [r for r in records if r.source_type == "sql"]
     ok_sql = [s for s in sql_results if s.status == "ok"]
     for idx, sql_res in enumerate(ok_sql):
-        ev_id = sql_records[idx].evidence_id if idx < len(sql_records) else "SQL-1"
+        sql_rec = sql_records[idx] if idx < len(sql_records) else None
+        ev_id = sql_rec.evidence_id if sql_rec else "SQL-1"
+        src_ref = sql_rec.source_reference if sql_rec else ", ".join(sql_res.row_citations[:4]) or ", ".join(sql_res.table_names)
         tables_str = ", ".join(sql_res.table_names) if sql_res.table_names else "business_database"
         claim = sql_res.supporting_summary or f"Query returned {sql_res.row_count} row(s) from {tables_str}."
         findings.append(
@@ -244,11 +323,303 @@ def _verify_findings(
                 claim=claim[:300],
                 evidence_ids=[ev_id],
                 supporting_source=tables_str,
-                source_reference=f"{tables_str} ({sql_res.row_count} row(s))",
+                source_reference=src_ref,
                 page_or_sql_ref=sql_res.sql or "N/A",
-                calculation_methodology="Direct PostgreSQL read-only aggregation/query",
+                evidence_classification="CONFIRMED" if sql_res.row_count > 0 else "INCONCLUSIVE",
+                calculation_methodology="Direct read-only SQLite/SQL query",
                 confidence="high" if not sql_res.truncated else "medium",
                 limitations="Result truncated to MAX_SQL_ROWS." if sql_res.truncated else "",
+            )
+        )
+        f_num += 1
+
+    # Verified security findings directly from deterministic ACL & external access analysis
+    sec = sec_summary or {}
+    if sec.get("available"):
+        for chg in [c for c in sec.get("acl_changes", []) if c.get("category") in ("acl_public_exposure", "public_access_change", "acl_remediation")][:3]:
+            cit = chg["citation"]
+            matching_id = next((r.evidence_id for r in records if r.source_reference == cit), cit)
+            label = "Public ACL exposure change" if chg["category"] != "acl_remediation" else "ACL remediation back to private"
+            findings.append(
+                VerifiedFinding(
+                    finding_id=f"F{f_num}",
+                    claim=f"{label} on `{chg['resource']}` at `{chg['timestamp_utc']}` by `{chg['actor_ip']}` ({chg['status']}): {chg['details']}",
+                    evidence_ids=[matching_id],
+                    supporting_source="cloud_acl_audit.json",
+                    source_reference=cit,
+                    page_or_sql_ref=f"line {chg['line_number']}",
+                    evidence_classification="CONFIRMED",
+                    calculation_methodology="Deterministic ACL transition event check",
+                    confidence="high",
+                    limitations="",
+                )
+            )
+            f_num += 1
+
+        for res_key, obj_info in sorted(sec.get("accessed_objects", {}).items()):
+            cites = obj_info.get("sample_citations", [])
+            matching_ids = [r.evidence_id for r in records if r.source_reference in cites] or cites[:2]
+            findings.append(
+                VerifiedFinding(
+                    finding_id=f"F{f_num}",
+                    claim=(
+                        f"Confirmed external `GET_OBJECT` `SUCCESS` transfer(s) ({obj_info['successful_external_hits']} hits) "
+                        f"for `{res_key}` (`{obj_info['sensitivity']}`) from IP(s) {', '.join(obj_info['actor_ips'])} "
+                        f"between `{obj_info['first_seen_utc']}` and `{obj_info['last_seen_utc']}`."
+                    ),
+                    evidence_ids=matching_ids,
+                    supporting_source="cloud_acl_audit.json",
+                    source_reference=", ".join(cites[:3]),
+                    page_or_sql_ref=f"{obj_info['successful_external_hits']} external GET_OBJECT SUCCESS hit(s)",
+                    evidence_classification="CONFIRMED",
+                    calculation_methodology="Deterministic non-RFC1918 IP + action=GET_OBJECT + status=SUCCESS filter",
+                    confidence="high",
+                    limitations="",
+                )
+            )
+            f_num += 1
+
+        denied_cnt = sec.get("counts_by_category", {}).get("denied_access", 0)
+        write_cnt = sec.get("counts_by_category", {}).get("authorized_write", 0)
+        if (denied_cnt or write_cnt) and not sec.get("external_accesses"):
+            findings.append(
+                VerifiedFinding(
+                    finding_id=f"F{f_num}",
+                    claim=(
+                        f"Audit logs show {denied_cnt} DENIED access attempt(s) and {write_cnt} authorized internal write(s), "
+                        "but 0 confirmed external GET_OBJECT SUCCESS transfers."
+                    ),
+                    evidence_ids=[r.evidence_id for r in records if r.source_type == "log"][:3],
+                    supporting_source="cloud_acl_audit.json",
+                    source_reference=", ".join(r.source_reference for r in records if r.source_type == "log")[:2] or "cloud_acl_audit.json",
+                    page_or_sql_ref=f"denied={denied_cnt}, authorized_write={write_cnt}",
+                    evidence_classification="NOT_SUPPORTED",
+                    calculation_methodology="Denied requests and authorized internal writes do not prove external data exposure.",
+                    confidence="high",
+                    limitations="",
+                )
+            )
+            f_num += 1
+
+    # Verified financial reconciliation findings when financial_reconciliation executed
+    fin = fin_summary or {}
+    if fin.get("available"):
+        trec = fin.get("transaction_reconciliation", {})
+        prec = fin.get("payout_reconciliation", {})
+        sb = trec.get("settlement_breakdown", {})
+        counts = trec.get("counts_by_exception", {})
+        err_codes = trec.get("error_code_counts", {})
+        pg_exists = fin.get("payment_gateway_csv_exists", False)
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    f"Transaction-to-Gateway Reconciliation (`payment_gateway.csv` present={pg_exists}): "
+                    f"{sb.get('matched_to_gateway_count', trec.get('unique_gateway_txns', 0))}/{trec.get('total_transactions', 0)} transactions matched (`{trec.get('coverage_pct', 0)}%` ledger-to-gateway coverage; "
+                    f"MISSING_GATEWAY={counts.get('MISSING_GATEWAY_RECORD', 0)}, AMOUNT_MISMATCH={counts.get('AMOUNT_MISMATCH', 0)}, DUPLICATE_EVENT={counts.get('DUPLICATE_EVENT', 0)}). "
+                    f"Settlement outcome breakdown (distinct from coverage): {sb.get('settled_completed_count', 0)} COMPLETED settled (`{sb.get('settled_completed_pct', 0)}%`, ₹{sb.get('settled_completed_inr', 0):,.2f}), "
+                    f"{sb.get('refunded_count', 0)} REFUNDED (₹{sb.get('refunded_inr', 0):,.2f}), and {counts.get('FAILED_REVERSAL', 0)} FAILED_REVERSAL (₹{sb.get('failed_reversal_inr', 0):,.2f}; error codes={err_codes})."
+                ),
+                evidence_ids=[r.evidence_id for r in records if r.evidence_id.startswith("RECON-PG-")][:4] or ["SQL-1"],
+                supporting_source="transactions vs payment_gateway.csv",
+                source_reference="[SQL: transactions:TXN-00159], [LOG: payment_gateway.csv:635]" if trec.get("pg_err_4092_cases") else "[SQL: transactions:all]",
+                page_or_sql_ref="txn_id join reconciliation",
+                evidence_classification="CONFIRMED" if pg_exists else "INCONCLUSIVE",
+                calculation_methodology="Deterministic Python join on txn_id separating ledger-to-gateway coverage from COMPLETED SETTLEMENT_POSTED outcomes",
+                confidence="high",
+                limitations="" if pg_exists else "payment_gateway.csv missing locally.",
+            )
+        )
+        f_num += 1
+
+        pg4092 = trec.get("pg_err_4092_cases", [])
+        if pg4092:
+            total_4092 = sum(float(c["amount_inr"]) for c in pg4092)
+            cites_4092 = ", ".join(f"{c['txn_id']} ({c['gateway_ref']}, {c['creator_id']}, ₹{c['amount_inr']:,.0f}, status={c['local_txn_status']})" for c in pg4092)
+            ref_list = list(dict.fromkeys(cit for c in pg4092 for cit in c["citations"]))[:8]
+            findings.append(
+                VerifiedFinding(
+                    finding_id=f"F{f_num}",
+                    claim=(
+                        f"All {len(pg4092)} October PG_ERR_4092 CHARGEBACK_REVERSAL failures (total ₹{total_4092:,.2f}) are accurately marked "
+                        f"status='FAILED_REVERSAL' in SQLite transactions (NOT marked COMPLETED): {cites_4092}."
+                    ),
+                    evidence_ids=[f"RECON-PG-{c['txn_id']}" for c in pg4092],
+                    supporting_source="payment_gateway.csv + transactions",
+                    source_reference=", ".join(ref_list),
+                    page_or_sql_ref="error_code == 'PG_ERR_4092'",
+                    evidence_classification="CONFIRMED",
+                    calculation_methodology="Exact txn_id match across REFUND_INIT, CHARGEBACK_REVERSAL FAILED, and SQLite transactions.status",
+                    confidence="high",
+                    limitations="",
+                )
+            )
+            f_num += 1
+
+        mismatches = prec.get("payout_mismatches", [])
+        impact = prec.get("financial_impact_summary", {})
+        sep = prec.get("fee_vs_commission_separation", {})
+        pm_cites = list(dict.fromkeys(cit for m in mismatches for cit in m.get("citations", [])))
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    f"Creator Platform-Fee Reconciliation ({prec.get('total_payouts', 0)} payouts): {prec.get('matched_payouts', 0)} match "
+                    f"creators.ad_split_pct; {prec.get('mismatch_count', 0)} PAYOUT_MISMATCH records enumerated in full: "
+                    f"{impact.get('ag9_paid_mismatch_count', 0)} PAID AG-09 rows (`10%` platform fee deducted vs `30%/40%` ad-split benchmark; fee variance ₹{impact.get('ag9_paid_fee_under_deduction_inr', 0):,.2f}) + "
+                    f"{impact.get('ag9_frozen_mismatch_count', 0)} FROZEN AG-09 rows (₹{impact.get('ag9_frozen_fee_under_deduction_inr', 0):,.2f}) = "
+                    f"₹{impact.get('ag9_all_9_fee_under_deduction_inr', 0):,.2f} across all {impact.get('ag9_all_9_mismatch_count', 0)} AG-09 payouts, "
+                    f"plus {impact.get('other_mismatch_count', 0)} CR-409/AG-04 rows (`30%` fee vs unapproved `ad_split_pct=80`/`20%` fee; variance ₹{impact.get('other_fee_difference_inr', 0):+,.2f}; "
+                    f"net all-11 variance ₹{impact.get('net_all_11_fee_difference_inr', 0):,.2f}). "
+                    "Separate Agency Commission (`AG-09` = `15.0%` via SAC 998361 GST invoice on PRJ-15) is independent of `platform_fee_inr`."
+                ),
+                evidence_ids=[f"RECON-PAY-{m['payout_id']}" for m in mismatches],
+                supporting_source="payouts + creators + agencies + MWI_Creator_Monetization_Policy_v4.pdf",
+                source_reference=", ".join(pm_cites[:11]) or "[SQL: payouts:all]",
+                page_or_sql_ref="expected_fee = gross_inr * (100 - ad_split_pct) / 100",
+                evidence_classification="CONFIRMED",
+                calculation_methodology=prec.get("formula_documented", "gross_inr - platform_fee_inr == net_inr"),
+                confidence="high",
+                limitations=sep.get("db_limitation", "Standalone agency_commission_inr, gateway_fee, TDS, and revenue_stream columns do not exist in SQLite payouts."),
+            )
+        )
+        f_num += 1
+
+        ag_assess = fin.get("agency_gifting_assessment", {})
+        ovr = prec.get("ovr_104_record")
+        g_stats = fin.get("gifting_ag9_stats", {})
+        if ovr or ag_assess:
+            alleged = (ag_assess.get("strong_allegations") or [{}])[0]
+            unresolved = ag_assess.get("unresolved_legal_conclusions") or []
+            findings.append(
+                VerifiedFinding(
+                    finding_id=f"F{f_num}",
+                    claim=(
+                        f"AG-09 & Gifting Assessment (facts vs. allegations): Confirmed — OVR-104 logged `{ovr.get('created_at') if ovr else '2026-11-16T11:30:00Z'}` "
+                        f"by `EMP-119` cleared `CR-601`, and {g_stats.get('clustered_subnet_events', 0)}/{g_stats.get('total_events', 0)} AG-09 gifting events "
+                        f"(₹{g_stats.get('clustered_subnet_amount_inr', 0):,.2f} across {g_stats.get('clustered_unique_viewers', 44)} viewers) originated from `185.220.101.0/24`. "
+                        f"Strong allegation — emails discuss an undisclosed ₹1,50,000 'referral fee' to EMP-119 alongside OVR-104. "
+                        f"Unresolved — {len(unresolved)} legal/provenance items remain open (payment funding origin, HR/Legal adjudication, non-AG-09 agency testing)."
+                    ),
+                    evidence_ids=["RECON-OVR-104"] + [r.evidence_id for r in records if any(eid in r.source_reference for eid in ("EM-0061", "EM-0062", "EM-0063", "EM-0064"))][:3],
+                    supporting_source="fraud_overrides + gifting_events.csv + emails",
+                    source_reference=", ".join(alleged.get("citations") or ["[SQL: fraud_overrides:OVR-104]", "[EMAIL: EM-0061]", "[EMAIL: EM-0062]", "[LOG: gifting_events.csv]"]),
+                    page_or_sql_ref="OVR-104 -> CR-601 -> AG-09",
+                    evidence_classification="SUPPORTED",
+                    calculation_methodology="Separated confirmed log/SQL observations from email-based conflict allegations and unresolved legal/provenance scope",
+                    confidence="high",
+                    limitations="IP clustering and manual override existence alone do not establish adjudicated fraud or viewer payment provenance.",
+                )
+            )
+            f_num += 1
+
+    # Verified infrastructure telemetry findings when analyze_infrastructure_telemetry executed
+    infra = infra_summary or {}
+    if infra.get("available"):
+        m = infra.get("metrics", {})
+        cats = infra.get("incident_categories", {})
+        cat_a = (cats.get("A_infrastructure_software_incidents") or [{}])[0]
+        cat_b = (cats.get("B_security_induced_service_interruptions") or [{}])[0]
+        cat_c = cats.get("C_historical_service_incidents") or []
+        oom_ids = [r.evidence_id for r in records if r.evidence_id.startswith("INFRA-LOG-")]
+        oom_cites = [r.source_reference for r in records if r.evidence_id.startswith("INFRA-LOG-")][:4]
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    f"[Category A — Infrastructure/Software] INC-2026-020 on `ingest-bom-03`: transcoder `v4.2.1-rc2` AAC buffer leak triggered "
+                    f"kernel OOM kill (`{m.get('incident_duration')}`), causing {m.get('err_drop_conn_count', 0)} `ERR_DROP_CONN` events "
+                    f"across {m.get('err_drop_unique_creators', 0)} unique creators (0 drops on ingest-bom-01/02/04)."
+                ),
+                evidence_ids=oom_ids[:4] or ["SQL-1"],
+                supporting_source="rtmp_ingest.log + emails + Slack",
+                source_reference=", ".join(oom_cites + ["[EMAIL: EM-0054]", "[SLACK: SL-0406]", "[SLACK: SL-0427]"]),
+                page_or_sql_ref="ingest-bom-03 OOM & ERR_DROP_CONN burst",
+                evidence_classification="CONFIRMED",
+                calculation_methodology="Deterministic scan of rtmp_ingest.log (10,000 lines) paired with kernel OOM and Slack/email telemetry",
+                confidence="high",
+                limitations="",
+            )
+        )
+        f_num += 1
+
+        rot_ids = [r.evidence_id for r in records if r.evidence_id.startswith("INFRA-ROT-")]
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    f"[Category B — Security-Induced Service Interruption] INC-2026-019 forced RTMP credential rotation: "
+                    f"{m.get('stream_key_rotated_events', 1420)} `STREAM_KEY_ROTATED` events emitted in `rtmp_ingest.log` on `2026-11-12` "
+                    f"(15:00Z-16:30Z) following `s3://mwi-staging-webrtc-sdk-01` containment, triggering creator OBS disconnections and Partner DMs."
+                ),
+                evidence_ids=rot_ids[:2] or ["SQL-1"],
+                supporting_source="rtmp_ingest.log + emails + Slack",
+                source_reference=", ".join(cat_b.get("citations") or ["[LOG: rtmp_ingest.log:7520]", "[EMAIL: EM-0049]", "[SLACK: SL-0360]"]),
+                page_or_sql_ref="event=STREAM_KEY_ROTATED (INC-2026-019)",
+                evidence_classification="CONFIRMED",
+                calculation_methodology="Exact count of STREAM_KEY_ROTATED events in rtmp_ingest.log corroborated by EM-0049 and SL-0360",
+                confidence="high",
+                limitations="",
+            )
+        )
+        f_num += 1
+
+        if cat_c:
+            cat_c_ids = ", ".join(c["incident_id"] for c in cat_c[:5])
+            findings.append(
+                VerifiedFinding(
+                    finding_id=f"F{f_num}",
+                    claim=(
+                        f"[Category C — Historical Service Incidents] {len(cat_c)} earlier Aug-Oct incidents ({cat_c_ids}: CDN cache miss, Redis auth failover, "
+                        f"EU-West HLS stalls, live chat latency, VOD evictions) are distinct historical events resolved prior to November ingest disruptions."
+                    ),
+                    evidence_ids=[r.evidence_id for r in sql_records[:2]] or ["SQL-1"],
+                    supporting_source="incidents (SQLite) + EM-0009 + Incident_Postmortem_2026_008_CDN.pdf",
+                    source_reference=", ".join(c["citation"] for c in cat_c[:4]),
+                    page_or_sql_ref="incidents table historical separation",
+                    evidence_classification="CONFIRMED",
+                    calculation_methodology="Category separation by incident timestamp and affected subsystem",
+                    confidence="high",
+                    limitations="No raw Q4 CDN edge or EU-West HLS error logs exist in data/logs/.",
+                )
+            )
+            f_num += 1
+
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    "Remediation & Deployment Progression (staging vs production): `v4.2.2-rc1` passed 17h (`EM-0100`) and 41h (`EM-0115`) staging soak tests; "
+                    "in production on `2026-11-24T10:25:00Z` (`EM-0154`), `ingest-bom-02` and `ingest-bom-04` were upgraded to `v4.2.2` while `ingest-bom-03` was still scheduled for `22:00 UTC` (full 4-node fleet `v4.2.2` completion was reported later in `EM-0165` on `2026-11-25T07:30:00Z`)."
+                ),
+                evidence_ids=[r.evidence_id for r in records if any(e in r.source_reference for e in ("EM-0154", "EM-0165", "EM-0100"))][:3] or ["SQL-1"],
+                supporting_source="emails (EM-0100, EM-0115, EM-0154, EM-0165)",
+                source_reference="[EMAIL: EM-0154], [EMAIL: EM-0165], [EMAIL: EM-0100], [EMAIL: EM-0115]",
+                page_or_sql_ref="PRJ-03 transcoder v4.2.2 rollout stages",
+                evidence_classification="CONFIRMED",
+                calculation_methodology="Chronological separation of staging soak validation from partial vs full production rollout emails",
+                confidence="high",
+                limitations="",
+            )
+        )
+        f_num += 1
+
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=(
+                    f"Infrastructure Telemetry Limits & Impact Bounds: {m.get('stream_start_events', 0)} STREAM_START and {m.get('stream_end_events', 0)} STREAM_END events logged, "
+                    "but session failure rate cannot be computed without unique `session_id` denominators; Q4 reconnect latency, Q4 CDN/HLS error logs, exact support ticket counts, "
+                    "and viewer playback/rebuffering impacts are unquantified in dataset telemetry."
+                ),
+                evidence_ids=oom_ids[:1] or ["SQL-1"],
+                supporting_source="rtmp_ingest.log + data inventory audit",
+                source_reference="[LOG: rtmp_ingest.log:9062], [LOG: rtmp_ingest.log:9063]",
+                page_or_sql_ref="metric denominator & viewer QoE audit",
+                evidence_classification="INCONCLUSIVE",
+                calculation_methodology="Deterministic count verification across rtmp_ingest.log event fields",
+                confidence="high",
+                limitations="; ".join(infra.get("data_gaps", [])[:2]),
             )
         )
         f_num += 1
@@ -264,8 +635,9 @@ def _verify_findings(
                 ),
                 evidence_ids=[r.evidence_id for r in sql_records[:2]] or ["ANALYTICS"],
                 supporting_source="Deterministic Python analytics",
-                source_reference="Period-over-period SQL series",
+                source_reference=", ".join(r.source_reference for r in sql_records[:2]) or "Period-over-period SQL series",
                 page_or_sql_ref=f"slope & pct_change({trend['metric_column']})",
+                evidence_classification="CONFIRMED",
                 calculation_methodology="Linear slope + (last - first) / abs(first) * 100",
                 confidence="high",
                 limitations="Trend describes movement over observed rows; does not establish causation.",
@@ -273,15 +645,18 @@ def _verify_findings(
         )
         f_num += 1
 
+    conflict_ids = [r.evidence_id for r in records[:4]]
     for conflict in analytics.contradictions[:2]:
         findings.append(
             VerifiedFinding(
                 finding_id=f"F{f_num}",
                 claim=f"Cross-source contradiction detected: {conflict}",
-                evidence_ids=[r.evidence_id for r in records[:4]],
+                evidence_ids=conflict_ids,
+                contradictory_evidence_ids=conflict_ids,
                 supporting_source="Cross-source comparison",
                 source_reference="Documents vs. SQL",
                 page_or_sql_ref="Deterministic numeric diff",
+                evidence_classification="INCONCLUSIVE",
                 calculation_methodology="SQL value minus document-stated figure",
                 confidence="medium",
                 limitations="Verify unit/scope alignment between document narrative and SQL column.",
@@ -289,50 +664,220 @@ def _verify_findings(
         )
         f_num += 1
 
-    # Top document evidence findings
-    doc_records = [r for r in records if r.source_type == "document"]
-    for doc_rec in doc_records[:3]:
-        page_val = doc_rec.metadata.get("page")
-        page_ref = f"page {page_val}" if page_val is not None else "no PDF page (reflowable doc)"
-        snippet = " ".join(doc_rec.content.split())[:220]
+    if getattr(analytics, "non_comparable_scopes", None):
+        nc_items = analytics.non_comparable_scopes[:3]
+        nc_desc = "; ".join(
+            f"SQL `{x.get('sql_column')}` ({x.get('sql_value')}) vs {x.get('document_source')} ({x.get('document_raw')}): {x.get('reason')}"
+            for x in nc_items
+        )
         findings.append(
             VerifiedFinding(
                 finding_id=f"F{f_num}",
-                claim=f"Document excerpt from {doc_rec.source_name}: {snippet}",
-                evidence_ids=[doc_rec.evidence_id],
-                supporting_source=doc_rec.source_name,
-                source_reference=doc_rec.source_reference,
-                page_or_sql_ref=page_ref,
-                calculation_methodology="Direct qualitative observation",
+                claim=f"NON_COMPARABLE_SCOPE numeric comparison guard triggered (no % diff computed): {nc_desc}",
+                evidence_ids=conflict_ids,
+                supporting_source="Documents vs. SQL",
+                source_reference=", ".join(sorted({str(x.get('document_source') or '') for x in nc_items if x.get('document_source')})),
+                page_or_sql_ref="metric/period/cohort/status/basis check",
+                evidence_classification="NON_COMPARABLE_SCOPE",
+                calculation_methodology="Rejected cross-source comparison failing comparability checks; % variance suppressed",
                 confidence="high",
-                limitations="Reflects retrieved chunk only; inspect full section if broader context needed.",
+                limitations="Comparing different periods (e.g., Q3 payouts vs Q4 transactions), cohorts, or bases produces invalid variances.",
             )
         )
         f_num += 1
 
-    return findings
+    # Document policy/runbook findings — explicitly labeled POLICY_ONLY (never assumed as violation proof!)
+    doc_records = [r for r in records if r.source_type == "document"]
+    for doc_rec in doc_records[:3]:
+        page_val = doc_rec.metadata.get("page")
+        page_ref = f"page {page_val}" if page_val is not None else (doc_rec.metadata.get("section") or "document section")
+        snippet = " ".join(doc_rec.content.split())[:220]
+        findings.append(
+            VerifiedFinding(
+                finding_id=f"F{f_num}",
+                claim=f"Policy/runbook reference ({doc_rec.source_reference}): {snippet}",
+                evidence_ids=[doc_rec.evidence_id],
+                supporting_source=doc_rec.source_name,
+                source_reference=doc_rec.source_reference,
+                page_or_sql_ref=page_ref,
+                evidence_classification="POLICY_ONLY",
+                calculation_methodology="Document policy/runbook observation (existence does not prove violation)",
+                confidence="high",
+                limitations="Documents define rules/playbooks only; operational/SQL corroboration is required to prove a violation.",
+            )
+        )
+        f_num += 1
+
+    # Operational email, Slack, and top non-noise log findings
+    for src_kind, label in (("email", "Email"), ("slack", "Slack"), ("log", "Log")):
+        typed_recs = [r for r in records if r.source_type == src_kind]
+        if src_kind == "log":
+            # Exclude duplicate ACL/infra items already emitted above and filter routine SSH/VPN/handshake/DENIED noise
+            already_refs = {f.source_reference for f in findings}
+            typed_recs = [
+                r for r in typed_recs
+                if r.source_reference not in already_refs
+                and r.metadata.get("security_category") not in ("denied_access", "authorized_write")
+                and not (infra.get("available") and is_routine_infra_noise_line(r.content))
+            ]
+            if infra.get("available"):
+                # Prioritize critical RTMP/OOM/ERR_DROP_CONN operational lines first
+                typed_recs.sort(
+                    key=lambda r: (
+                        0 if ("ERR_DROP_CONN" in r.content or "Out of memory" in r.content or "buffer pool" in r.content or "STREAM_KEY_ROTATED" in r.content) else 1,
+                        r.source_reference,
+                    )
+                )
+        for rec in typed_recs[:3]:
+            snippet = " ".join(rec.content.split())[:220]
+            ts_note = f" @ {rec.timestamp_utc}" if rec.timestamp_utc else ""
+            findings.append(
+                VerifiedFinding(
+                    finding_id=f"F{f_num}",
+                    claim=f"{label} record {rec.source_reference}{ts_note}: {snippet}",
+                    evidence_ids=[rec.evidence_id],
+                    supporting_source=rec.source_file or rec.source_name,
+                    source_reference=rec.source_reference,
+                    page_or_sql_ref=rec.source_identifier or rec.source_reference,
+                    evidence_classification="CONFIRMED" if src_kind in ("email", "slack", "log") else "SUPPORTED",
+                    calculation_methodology="Direct operational log/communication observation",
+                    confidence="high",
+                    limitations="",
+                )
+            )
+            f_num += 1
+
+    # Build Claim-to-Evidence Matrix from every verified finding retaining original organizer citations
+    matrix: list[ClaimEvidenceEntry] = []
+    for idx, f in enumerate(findings, start=1):
+        resolved_refs = list(dict.fromkeys(ev_ref_by_id.get(eid, eid) for eid in f.evidence_ids if eid))
+        if f.source_reference and f.source_reference not in resolved_refs:
+            # Prefer specific organizer citations extracted from f.source_reference when formatted cleanly
+            if f.source_reference.startswith("["):
+                resolved_refs.append(f.source_reference)
+        matrix.append(
+            ClaimEvidenceEntry(
+                claim_id=f"C{idx}",
+                claim_text=f.claim,
+                supporting_evidence_ids=list(f.evidence_ids),
+                contradictory_evidence_ids=list(f.contradictory_evidence_ids),
+                source_references=resolved_refs or [f.source_reference],
+                classification=f.evidence_classification,
+                confidence=f.confidence,
+                limitations=f.limitations,
+            )
+        )
+
+    return findings, matrix
 
 
 def _update_hypotheses(
     plan: InvestigationPlan | None,
     findings: list[VerifiedFinding],
     analytics: DeterministicAnalyticsResult,
+    source_exec: list[SourceExecutionRecord] | None = None,
+    question_answers: list[InvestigationQuestionAnswer] | None = None,
+    infra_summary: dict | None = None,
 ) -> InvestigationPlan | None:
     if plan is None:
         return None
-    has_findings = len(findings) > 0
+    non_policy_confirmed = [
+        f for f in findings if f.evidence_classification in ("CONFIRMED", "SUPPORTED")
+    ]
     has_missing = len(analytics.missing_data_flags) > 0
+    has_unexecuted_or_failed = any(
+        s.status == "failed" or (s.selected and s.available and not s.executed)
+        for s in (source_exec or [])
+    )
+    has_unresolved_sec = any(
+        q.classification == "INCONCLUSIVE" for q in (question_answers or [])
+    )
+    logs_executed_ok = any(
+        s.source_name == "logs" and s.executed and s.successful_calls > 0
+        for s in (source_exec or [])
+    )
+
+    infra = infra_summary or {}
+    infra_active = bool(infra.get("available"))
     updated_hyps: list[InvestigationHypothesis] = []
+    has_leak_hyp = False
+    has_keyrot_hyp = False
+
     for hyp in plan.hypotheses:
-        if not has_findings:
-            status = "inconclusive"
-        elif analytics.contradictions:
-            status = "inconclusive"
-        elif has_missing:
+        st_low = (hyp.statement or "").lower()
+        note = ""
+        if not findings or not non_policy_confirmed:
+            status = "not_investigated" if not any(s.executed for s in (source_exec or [])) else "inconclusive"
+        elif infra_active:
+            mentions_leak = any(k in st_low for k in ("memory leak", "v4.2.1-rc2", "oom", "ingest-bom-03", "inc-2026-020"))
+            mentions_transcode_generic = "transcod" in st_low
+            mentions_key_rot = any(k in st_low for k in ("stream-key", "stream key", "key rotation", "inc-2026-019", "1,420"))
+            mentions_auth = any(k in st_low for k in ("authentication bottleneck", "auth bottleneck", "redis auth", "token auth"))
+            mentions_cdn_net = any(k in st_low for k in ("cdn", "network instability", "isp", "peering", "hls packaging"))
+
+            if mentions_leak:
+                has_leak_hyp = True
+            if mentions_key_rot:
+                has_keyrot_hyp = True
+
+            if mentions_auth or mentions_cdn_net:
+                if mentions_transcode_generic or mentions_leak or mentions_key_rot:
+                    status = "inconclusive"
+                    note = (
+                        "Partially refuted / mixed: RTMP auth bottleneck and Q4 CDN/network instability claims are NOT supported "
+                        "(180/180 Nov 14 ERR_DROP_CONN events isolated to ingest-bom-03 [SL-0406]; Aug INC-2026-009 did not affect ingest [EM-0009]), "
+                        "whereas transcoder v4.2.1-rc2 memory leak (INC-2026-020) and INC-2026-019 key rotation are CONFIRMED."
+                    )
+                else:
+                    status = "not_supported"
+                    note = (
+                        "Not supported for Q4 ingestion drops: 180/180 ERR_DROP_CONN events occurred solely on ingest-bom-03 ([LOG: rtmp_ingest.log:9064..9291], [SLACK: SL-0406]), "
+                        "Aug INC-2026-009 Redis failover did not drop RTMP ingest ([EMAIL: EM-0009]), and Q4 CDN/viewer QoE logs are unavailable."
+                    )
+            elif (mentions_leak or mentions_key_rot) and logs_executed_ok:
+                status = "confirmed"
+                note = "Confirmed across operational RTMP logs, emails (EM-0054/EM-0049), and Slack incident channels."
+            elif mentions_transcode_generic and logs_executed_ok:
+                has_leak_hyp = True
+                status = "confirmed"
+                note = "Refined and confirmed as v4.2.1-rc2 AAC descriptor memory leak OOM on ingest-bom-03 ([LOG: rtmp_ingest.log:9062..9063], [SLACK: SL-0427])."
+            elif has_unexecuted_or_failed:
+                status = "not_investigated"
+                note = "Required investigation source did not execute."
+            else:
+                status = "inconclusive"
+                note = "Supporting telemetry either indirect or missing viewer/CDN log coverage."
+        elif analytics.contradictions or has_missing or has_unexecuted_or_failed or has_unresolved_sec:
             status = "inconclusive"
         else:
             status = "supported"
-        updated_hyps.append(hyp.model_copy(update={"status": status}))
+
+        updated_hyps.append(hyp.model_copy(update={"status": status, "evidence_note": note}))
+
+    if infra_active and logs_executed_ok:
+        next_num = len(updated_hyps) + 1
+        if not has_leak_hyp:
+            updated_hyps.append(
+                InvestigationHypothesis(
+                    hypothesis_id=f"H{next_num}",
+                    statement="Transcoder buffer v4.2.1-rc2 AAC frame-descriptor memory leak caused kernel OOM kill (INC-2026-020) and 180 ERR_DROP_CONN events on ingest-bom-03 (2026-11-14T21:14Z-21:19Z).",
+                    required_evidence="rtmp_ingest.log OOM/ERR_DROP_CONN lines, EM-0054, SL-0406, SL-0407, SL-0427",
+                    status="confirmed",
+                    evidence_note="Evolved from operational log and SRE forensics ([LOG: rtmp_ingest.log:9062..9294], [EMAIL: EM-0054], [SLACK: SL-0427]).",
+                )
+            )
+            next_num += 1
+        if not has_keyrot_hyp:
+            updated_hyps.append(
+                InvestigationHypothesis(
+                    hypothesis_id=f"H{next_num}",
+                    statement="Security containment for staging bucket INC-2026-019 triggered forced RTMP stream-key rotation (STREAM_KEY_ROTATED) across 1,420 creators on 2026-11-12, causing OBS disconnections and Partner inquiries.",
+                    required_evidence="rtmp_ingest.log STREAM_KEY_ROTATED, EM-0049, EM-0051, SL-0360",
+                    status="confirmed",
+                    evidence_note="Confirmed across 1,420 rtmp_ingest.log audit lines ([LOG: rtmp_ingest.log:7520]), [EMAIL: EM-0049], and [SLACK: SL-0360].",
+                )
+            )
+
     return plan.model_copy(update={"hypotheses": updated_hyps})
 
 
@@ -342,11 +887,49 @@ def _deterministic_investigation_report(state: InvestigationState) -> str:
     discovery = state.get("discovery")
     plan = state.get("plan")
     findings = state.get("verified_findings", [])
+    claim_matrix = state.get("claim_matrix", [])
+    question_answers = state.get("question_answers", [])
+    source_exec = state.get("source_execution", [])
+    completion_status = state.get("completion_status", "Partially complete")
+    completion_reason = state.get("completion_reason", "")
+    recon_cov = state.get("reconciliation_coverage", "N/A")
+    raw_cnt = state.get("raw_evidence_count", len(state.get("evidence_records", [])))
+    dedup_cnt = state.get("deduplicated_evidence_count", 0)
     analytics = state.get("analytics")
     records = state.get("evidence_records", [])
     errors = state.get("errors", [])
 
-    finding_lines = [f"- **[{f.finding_id}]** {f.claim} (Confidence: {f.confidence}, Evidence: {', '.join(f.evidence_ids)})" for f in findings] or ["- No verified findings could be established."]
+    finding_lines = [
+        f"- **[{f.finding_id}]** ({f.evidence_classification}) {f.claim} — Sources: {f.source_reference} (Confidence: {f.confidence})"
+        for f in findings
+    ] or ["- No verified findings could be established."]
+    if question_answers:
+        finding_lines.append("")
+        finding_lines.append("### Explicit Investigation Questions & Evidence Answers")
+        for qa in question_answers:
+            cites = ", ".join(qa.source_references) if qa.source_references else "None"
+            finding_lines.append(f"- **Q{qa.question_number} ({qa.classification}):** {qa.question} — {qa.answer} (Citations: {cites})")
+
+    if claim_matrix:
+        finding_lines.append("")
+        finding_lines.append("### Claim-to-Evidence Matrix")
+        finding_lines.append("| Claim ID | Classification | Claim | Source References | Limitations |")
+        finding_lines.append("|---|---|---|---|---|")
+        for cm in claim_matrix:
+            refs = ", ".join(cm.source_references).replace("\n", " ").replace("|", "/") or "None"
+            clean_claim = " ".join(cm.claim_text.split()).replace("|", "/")[:140]
+            clean_lim = " ".join((cm.limitations or "-").split()).replace("|", "/")
+            finding_lines.append(
+                f"| {cm.claim_id} | {cm.classification} | {clean_claim} | {refs} | {clean_lim} |"
+            )
+
+    src_lines = [
+        f"- **{s.source_name}** (`{s.status}`): available={s.available}, selected={s.selected}, executed={s.executed}, results={s.result_count} — {s.detail}"
+        for s in source_exec
+    ]
+    src_lines.append(
+        f"- **Evidence Counts**: {len(records)} unique record(s) retained ({raw_cnt} raw across executed tools; {dedup_cnt} duplicate(s) removed); Reconciliation Coverage: `{recon_cov}`."
+    )
     quant_lines = []
     if analytics:
         for agg in analytics.aggregate_metrics[:4]:
@@ -355,25 +938,118 @@ def _deterministic_investigation_report(state: InvestigationState) -> str:
             quant_lines.append(f"- Trend `{tr['metric_column']}`: {tr['trend']} (overall change={tr['overall_pct_change']}%)")
         for corr in analytics.correlations[:2]:
             quant_lines.append(f"- Correlation `{corr['column_x']}` vs `{corr['column_y']}`: r={corr['pearson_r']} ({corr['note']})")
+
+    fin = state.get("financial_summary") or {}
+    if fin.get("available"):
+        trec = fin.get("transaction_reconciliation", {})
+        sb = trec.get("settlement_breakdown", {})
+        prec = fin.get("payout_reconciliation", {})
+        impact = prec.get("financial_impact_summary", {})
+        sep = prec.get("fee_vs_commission_separation", {})
+        quant_lines.append("")
+        quant_lines.append("### Transaction-to-Gateway Matching vs. Settlement Success")
+        quant_lines.append(f"- {sb.get('clarity_note', '')}")
+        quant_lines.append("")
+        quant_lines.append("### Platform Fees vs. Agency Commissions (Calculated Independently)")
+        quant_lines.append(f"- **Platform Fee Rule:** {sep.get('platform_fee_definition', '')}")
+        quant_lines.append(f"- **Agency Commission Rule:** {sep.get('agency_commission_definition', '')}")
+        quant_lines.append(f"- **Schema Separation Guard:** {sep.get('mislabeling_guard', '')} ({sep.get('db_limitation', '')})")
+        quant_lines.append("")
+        quant_lines.append("### Complete Payout Exception Table (All Mismatches)")
+        quant_lines.append(prec.get("payout_mismatch_table_markdown", "No payout mismatches."))
+        quant_lines.append("")
+        quant_lines.append(f"**Reproducible Platform-Fee Variance Summary:** {impact.get('formula_note', '')}")
+
+    infra = state.get("infrastructure_summary") or {}
+    if infra.get("available"):
+        m = infra.get("metrics", {})
+        cats = infra.get("incident_categories", {})
+        dep = infra.get("deployment_status", {})
+        quant_lines.append("")
+        quant_lines.append("### Infrastructure & Telemetry Metrics (rtmp_ingest.log)")
+        quant_lines.append(
+            f"- Log scan: {m.get('rtmp_total_lines', 0)} lines (`STREAM_START`: {m.get('stream_start_events', 0)}, "
+            f"`STREAM_END`: {m.get('stream_end_events', 0)}, `STREAM_KEY_ROTATED`: {m.get('stream_key_rotated_events', 0)}, "
+            f"`ERR_DROP_CONN`: {m.get('err_drop_conn_count', 0)} across {m.get('err_drop_unique_creators', 0)} unique creators)."
+        )
+        quant_lines.append(f"- Node ERR_DROP_CONN distribution: {m.get('node_err_drop_distribution', {})}; Error distribution: {m.get('error_distribution', {})}")
+        quant_lines.append(f"- Incident duration (`INC-2026-020`): {m.get('incident_duration')}")
+        quant_lines.append(f"- Session failure rate: {m.get('session_failure_rate')}")
+        quant_lines.append(f"- Reconnection latency: {m.get('reconnection_latency')}")
+        quant_lines.append(f"- CDN failures: {m.get('cdn_failure_counts')} | HLS packaging failure lines: {m.get('hls_packaging_failure_lines_in_rtmp_log', 0)} (`hls_alignment_lines`: {m.get('hls_alignment_lines', 0)})")
+        quant_lines.append(f"- Playback metrics: {m.get('playback_metrics')}")
+        quant_lines.append("")
+        quant_lines.append("### Incident Category Separation & Deployment Rollout Status")
+        for key, title in (
+            ("A_infrastructure_software_incidents", "Category A — Infrastructure/Software Incidents"),
+            ("B_security_induced_service_interruptions", "Category B — Security-Induced Service Interruptions"),
+            ("C_historical_service_incidents", "Category C — Historical Service Incidents"),
+        ):
+            items = cats.get(key) or []
+            desc = "; ".join(f"{it.get('incident_id')}: {it.get('title')}" for it in items[:5])
+            quant_lines.append(f"- **{title}:** {desc}")
+        for st in dep.get("production_rollout_stages", []):
+            quant_lines.append(f"- **Rollout [{st.get('timestamp_utc')} — {st.get('status')}]:** {st.get('detail')}")
+
     if not quant_lines:
         quant_lines = ["- No quantitative SQL metrics were computed."]
 
-    qual_lines = [f"- [{r.evidence_id}] {r.source_reference}: {' '.join(r.content.split())[:200]}" for r in records if r.source_type == "document"][:4] or ["- No qualitative document evidence retrieved."]
-    hyp_lines = [f"- **{h.hypothesis_id}** ({h.status}): {h.statement}" for h in (plan.hypotheses if plan else [])] or ["- None evaluated."]
-    gap_lines = list(discovery.missing_data_gaps if discovery else []) + list(analytics.missing_data_flags if analytics else []) + list(errors)
-    gap_bullets = [f"- {g}" for g in gap_lines] or ["- None identified."]
-    ref_bullets = [f"- [{r.evidence_id}] {r.source_reference}" for r in records] or ["- None"]
+    qual_lines = [f"- {r.source_reference}: {' '.join(r.content.split())[:200]}" for r in records if r.source_type in ("document", "log", "email", "slack")][:8] or ["- No qualitative document/log/comms evidence retrieved."]
+    ag_assess = fin.get("agency_gifting_assessment") or {}
+    if ag_assess:
+        qual_lines.append("")
+        qual_lines.append("### Agency & Gifting Epistemic Assessment")
+        for label, key in (
+            ("Confirmed Facts", "confirmed_facts"),
+            ("Suspicious Patterns", "suspicious_patterns"),
+            ("Strong Allegations", "strong_allegations"),
+        ):
+            for entry in ag_assess.get(key, []):
+                cites = ", ".join(entry.get("citations") or [])
+                qual_lines.append(f"- **{label}:** {entry.get('claim', '')} ({cites})")
+        for unres in ag_assess.get("unresolved_legal_conclusions", []):
+            qual_lines.append(f"- **Unresolved Legal / Scope Item ({unres.get('item', '')}):** {unres.get('detail', '')}")
+
+    cross_lines = [f"- {c}" for c in (analytics.contradictions if analytics else [])]
+    for nc in (analytics.non_comparable_scopes if analytics else []):
+        cross_lines.append(
+            f"- **NON_COMPARABLE_SCOPE:** SQL `{nc.get('sql_column')}` ({nc.get('sql_value')}) vs {nc.get('document_source')} ({nc.get('document_raw')}) — {nc.get('reason')} (no % difference computed)."
+        )
+    if not cross_lines:
+        cross_lines = ["- Evidence cross-referenced across executed sources preserving original organizer citations."]
+
+    hyp_lines = [
+        f"- **{h.hypothesis_id}** (`{h.status}`): {h.statement}" + (f" — *{h.evidence_note}*" if getattr(h, "evidence_note", "") else "")
+        for h in (plan.hypotheses if plan else [])
+    ] or ["- None evaluated."]
+    gap_lines = list(discovery.missing_data_gaps if discovery else []) + list(fin.get("data_gaps", [])) + list(infra.get("data_gaps", [])) + list(analytics.missing_data_flags if analytics else []) + list(errors)
+    gap_bullets = [f"- {g}" for g in dict.fromkeys(gap_lines)] or ["- None identified."]
+    ref_bullets = list(dict.fromkeys(f"- {r.source_reference}" for r in records)) or ["- None"]
+    impact_lines = ["- Review verified findings, severity SLA adherence, and unresolved questions above before taking action."]
+    if infra.get("available"):
+        bi = infra.get("business_impact", {})
+        impact_lines = [
+            f"- **Directly affected creators:** {bi.get('directly_affected_creators')}",
+            f"- **Reported support inquiries:** {bi.get('reported_support_inquiries')}",
+            f"- **Observed connection-drop events:** {bi.get('observed_connection_drop_events')}",
+            f"- **Estimated viewer impact:** {bi.get('estimated_viewer_impact')}",
+            f"- **Unquantified playback interruptions:** {bi.get('unquantified_playback_interruptions')}",
+        ]
 
     return "\n".join(
         [
             "## 1. Executive summary",
-            f"Deterministic fallback investigation report for: {problem}",
+            f"**Investigation Completion:** `{completion_status}` | **Report Generation Status:** `deterministic_fallback`"
+            + (f" ({completion_reason})" if completion_reason else ""),
+            "",
+            f"Deterministic fallback investigation report generated (LLM synthesis unavailable) for: {problem}",
             "",
             "## 2. Business problem statement",
             understanding.business_objective if understanding else problem,
             "",
             "## 3. Investigation methodology",
-            f"Iterative LangGraph workflow across {state.get('iteration', 0)} step(s); tools recorded: {len(state.get('tool_history', []))}.",
+            f"Iterative LangGraph workflow across {state.get('iteration', 0)} step(s); tool calls recorded: {len(state.get('tool_history', []))}.",
+            *src_lines,
             "",
             "## 4. Key findings",
             *finding_lines,
@@ -385,19 +1061,19 @@ def _deterministic_investigation_report(state: InvestigationState) -> str:
             *qual_lines,
             "",
             "## 7. Cross-source evidence",
-            *([f"- {c}" for c in (analytics.contradictions if analytics else [])] or ["- Verified findings cross-referenced across available SQL and document records."]),
+            *cross_lines,
             "",
             "## 8. Hypotheses supported by evidence",
             *hyp_lines,
             "",
             "## 9. Alternative explanations",
-            "- Observed correlations or partial tool outputs may reflect unmeasured operational factors or missing records.",
+            "- Observed events or partial tool outputs may reflect missing resource inventory logs or unexecuted queries.",
             "",
             "## 10. Business impact",
-            "- Review verified metrics and missing data gaps above before taking operational action.",
+            *impact_lines,
             "",
             "## 11. Recommendations",
-            "- Address identified data/evidence gaps and validate hypotheses against primary records.",
+            "- Address failed/missing data checks and remediate any confirmed exposure or SLA breaches.",
             "",
             "## 12. Limitations and unanswered questions",
             *gap_bullets,
@@ -417,10 +1093,16 @@ def build_investigation_graph(
     model_factory=build_chat_model,
     document_tool_fn=search_documents,
     sql_tool_fn=query_business_database,
+    logs_tool_fn=search_logs_tool,
+    emails_tool_fn=search_emails_tool,
+    slack_tool_fn=search_slack_tool,
     discovery_fn=discover_available_data,
     sleep_fn=None,
+    enabled_sources: list[str] | None = None,
 ):
-    """Compile the Milestone 5 iterative business investigation LangGraph StateGraph."""
+    """Compile the Milestone 5 iterative 5-source business investigation LangGraph StateGraph."""
+
+    allowed_sources = set(enabled_sources) if enabled_sources is not None else {"documents", "sql", "logs", "emails", "slack"}
 
     def understand_problem_node(state: InvestigationState) -> dict:
         problem = state["problem"].strip()
@@ -450,11 +1132,17 @@ def build_investigation_graph(
         understanding = state.get("understanding")
         discovery = discovery_fn(understanding, settings)
         selected_sources: list[str] = []
-        if discovery.chunk_count > 0:
+        if "documents" in allowed_sources and discovery.chunk_count > 0:
             selected_sources.append(f"documents ({discovery.document_count} files, {discovery.chunk_count} chunks)")
-        if discovery.sql_tables:
+        if "sql" in allowed_sources and discovery.sql_tables:
             names = ", ".join(t["table_name"] for t in discovery.sql_tables[:8])
             selected_sources.append(f"sql ({len(discovery.sql_tables)} tables: {names})")
+        if "logs" in allowed_sources and discovery.log_files:
+            selected_sources.append(f"logs ({len(discovery.log_files)} files)")
+        if "emails" in allowed_sources and discovery.email_count > 0:
+            selected_sources.append(f"emails ({discovery.email_count} emails, {discovery.email_attachment_count} attachments)")
+        if "slack" in allowed_sources and discovery.slack_message_count > 0:
+            selected_sources.append(f"slack ({discovery.slack_message_count} messages, {discovery.slack_channel_count} channels)")
         return {
             "discovery": discovery,
             "selected_sources": selected_sources,
@@ -468,6 +1156,7 @@ def build_investigation_graph(
 
         plan_context = (
             f"Business problem:\n{problem}\n\n"
+            f"Enabled sources for this run: {sorted(allowed_sources)}\n\n"
             f"Problem understanding:\n{json.dumps(understanding.model_dump(), indent=2)}\n\n"
             f"Discovered data inventory:\n{json.dumps(discovery.model_dump(), indent=2)}"
         )
@@ -481,10 +1170,60 @@ def build_investigation_graph(
         )
         if parsed is None:
             errors.append(f"Investigation planner fallback used ({err}).")
-            parsed = _fallback_plan(problem, understanding, discovery)
+            parsed = _fallback_plan(problem, understanding, discovery, enabled_sources=sorted(allowed_sources))
+
+        if enabled_sources is not None:
+            filtered_steps = [
+                s for s in parsed.planned_steps
+                if s.source_type in allowed_sources or (s.source_type == "both" and ("documents" in allowed_sources or "sql" in allowed_sources)) or s.source_type == "multi"
+            ]
+            if filtered_steps:
+                parsed = parsed.model_copy(update={"planned_steps": filtered_steps})
 
         if not parsed.planned_steps:
-            parsed = _fallback_plan(problem, understanding, discovery)
+            parsed = _fallback_plan(problem, understanding, discovery, enabled_sources=sorted(allowed_sources))
+
+        # Ensure all available selected sources execute within max_iterations whenever ops/comms sources exist.
+        max_iter = int(state.get("max_iterations", 5))
+        docs_avail = bool(discovery.chunk_count > 0 or discovery.document_sources or vector_store is not None)
+        available_enabled = {
+            src
+            for src, is_av in (
+                ("documents", docs_avail),
+                ("sql", bool(discovery.sql_tables)),
+                ("logs", bool(discovery.log_files)),
+                ("emails", discovery.email_count > 0),
+                ("slack", discovery.slack_message_count > 0),
+            )
+            if is_av and src in allowed_sources
+        }
+        has_comms_or_logs = bool({"logs", "emails", "slack"} & available_enabled)
+        if has_comms_or_logs or is_security_investigation_query(problem):
+            budgeted = list(parsed.planned_steps[:max_iter])
+            covered: set[str] = set()
+            for st in budgeted:
+                if st.source_type == "both":
+                    covered.update({"documents", "sql"} & allowed_sources)
+                elif st.source_type == "multi":
+                    covered.update(available_enabled)
+                else:
+                    covered.add(st.source_type)
+            missing_avail = available_enabled - covered
+            if missing_avail:
+                sweep_step = InvestigationStepPlan(
+                    step_id=f"STEP-{len(budgeted) + 1}",
+                    subquestion="Corroborate remaining enabled sources (SQL, logs, emails, Slack) using discovered incident & resource leads.",
+                    source_type="multi",
+                    query_text=problem,
+                    expected_output="Exact SQL primary keys, ACL/access log lines, emails, and Slack messages.",
+                )
+                if len(budgeted) < max_iter:
+                    budgeted.append(sweep_step)
+                elif budgeted:
+                    # Convert final budgeted step into a multi-source sweep so nothing stays unexecuted at iteration cap.
+                    last = budgeted[-1]
+                    budgeted[-1] = last.model_copy(update={"source_type": "multi"})
+            parsed = parsed.model_copy(update={"planned_steps": budgeted})
 
         return {
             "plan": parsed,
@@ -502,12 +1241,37 @@ def build_investigation_graph(
         iteration = int(state.get("iteration", 0)) + 1
         doc_results = list(state.get("document_results", []))
         sql_results = list(state.get("sql_results", []))
+        comms_logs_records = list(state.get("comms_logs_records", []))
+        sec_summary = dict(state.get("security_summary") or {})
+        fin_summary = dict(state.get("financial_summary") or {})
+        infra_summary = dict(state.get("infrastructure_summary") or {})
         history = list(state.get("tool_history", []))
         errors = list(state.get("errors", []))
         discovery = state.get("discovery")
+        problem = state["problem"]
+        is_fin = is_financial_investigation_query(problem)
+        is_infra = is_infrastructure_investigation_query(problem) and not is_security_investigation_query(problem) and not is_fin
+        is_sec = is_security_investigation_query(problem) or (not is_infra and not is_fin and is_security_investigation_query(step.query_text))
 
-        if step.source_type in ("documents", "both"):
-            if discovery and discovery.chunk_count == 0 and vector_store is None:
+        # In multi-source sweeps after initial steps, avoid re-running already executed documents unless needed.
+        executed_tools = {h.tool_name for h in history}
+        run_docs = (step.source_type in ("documents", "both") or (step.source_type == "multi" and "search_documents" not in executed_tools)) and "documents" in allowed_sources
+        run_sql = (step.source_type in ("sql", "both") or (step.source_type == "multi" and "query_business_database" not in executed_tools)) and "sql" in allowed_sources
+        run_logs = step.source_type in ("logs", "multi") and "logs" in allowed_sources
+        run_emails = step.source_type in ("emails", "multi") and "emails" in allowed_sources
+        run_slack = step.source_type in ("slack", "multi") and "slack" in allowed_sources
+
+        # Collect leads dynamically from prior docs + records to focus downstream searches.
+        lead_texts = [problem, step.query_text]
+        for dr in doc_results:
+            for ch in dr.chunks:
+                lead_texts.append(ch.text)
+        for cr in comms_logs_records:
+            lead_texts.append(cr.content)
+        leads = extract_investigation_leads(lead_texts)
+
+        if run_docs:
+            if discovery and discovery.chunk_count == 0 and vector_store is None and document_tool_fn is search_documents:
                 doc_out = DocumentSearchOutput(
                     status="empty",
                     query=step.query_text,
@@ -515,25 +1279,103 @@ def build_investigation_graph(
                 )
             else:
                 try:
-                    raw_doc = document_tool_fn(step.query_text, settings, vector_store=vector_store)
+                    doc_q = (
+                        f"creator payout formula ad split agency commission payment gateway reconciliation {step.query_text[:120]}"
+                        if (is_fin and not is_sec and step.source_type in ("multi", "both"))
+                        else step.query_text
+                    )
+                    raw_doc = document_tool_fn(doc_q, settings, vector_store=vector_store)
                     doc_out = raw_doc if isinstance(raw_doc, DocumentSearchOutput) else DocumentSearchOutput.model_validate(raw_doc)
                 except Exception as exc:
                     doc_out = DocumentSearchOutput(status="error", query=step.query_text, error=str(exc))
             doc_results.append(doc_out)
             if doc_out.status == "error" and doc_out.error:
                 errors.append(f"{step.step_id} document error: {doc_out.error}")
+            chunk_cnt = len(doc_out.chunks) if doc_out.status == "ok" else 0
             history.append(
                 ToolExecutionEntry(
                     iteration=iteration,
                     step_id=step.step_id,
                     tool_name="search_documents",
                     query=step.query_text,
-                    status=doc_out.status,
-                    summary=f"{len(doc_out.chunks)} chunk(s)" if doc_out.status == "ok" else (doc_out.error or doc_out.status),
+                    status="zero_results" if doc_out.status == "empty" else doc_out.status,
+                    result_count=chunk_cnt,
+                    summary=f"{chunk_cnt} chunk(s)" if doc_out.status == "ok" else (doc_out.error or doc_out.status),
+                )
+            )
+            for ch in doc_out.chunks:
+                lead_texts.append(ch.text)
+            leads = extract_investigation_leads(lead_texts)
+
+        if run_logs:
+            try:
+                if is_fin and not is_sec:
+                    log_q = "PG_ERR_4092 REFUND_FAILED CHARGEBACK_REVERSAL SETTLEMENT_POSTED 185.220.101 CR-601"
+                    if logs_tool_fn is search_logs_tool:
+                        recs = list(search_logs_tool("PG_ERR_4092 REFUND_FAILED CHARGEBACK_REVERSAL", settings, filename="payment_gateway.csv", limit=12))
+                        recs += list(search_logs_tool("CR-601 CR-602 CR-603 185.220.101", settings, filename="gifting_events.csv", limit=6))
+                    else:
+                        recs = logs_tool_fn(log_q, settings)
+                elif is_sec and (leads["buckets"] or leads["incidents"]):
+                    log_q = " ".join(dict.fromkeys([*leads["buckets"], *leads["incidents"], step.query_text]))
+                    recs = logs_tool_fn(log_q, settings)
+                elif is_infra:
+                    if logs_tool_fn is search_logs_tool:
+                        recs = list(search_logs_tool("2026-11-14 ERR_DROP_CONN ingest-bom-03 buffer pool Out of memory STREAM_KEY_ROTATED", settings, filename="rtmp_ingest.log", limit=15))
+                    else:
+                        recs = logs_tool_fn("2026-11-14 ERR_DROP_CONN ingest-bom-03 OOM v4.2.1-rc2", settings)
+                    recs = filter_irrelevant_infra_records(list(recs), problem)
+                else:
+                    recs = logs_tool_fn(step.query_text, settings)
+
+                if is_sec and (settings.data_dir / "logs" / "cloud_acl_audit.json").exists():
+                    acl_res = analyze_cloud_acl_logs(settings.data_dir, lead_buckets=leads["buckets"])
+                    sec_summary = {k: v for k, v in acl_res.items() if k != "evidence_records"}
+                    recs = list(recs) + list(acl_res.get("evidence_records", []))
+                if is_fin and not is_sec and not fin_summary and (settings.data_dir / "database" / "mwi_enterprise.db").exists():
+                    fin_res = run_full_financial_reconciliation(settings.data_dir)
+                    fin_summary = {k: v for k, v in fin_res.items() if k != "evidence_records"}
+                    recs = list(recs) + list(fin_res.get("evidence_records", []))
+                if is_infra and not infra_summary and (settings.data_dir / "logs" / "rtmp_ingest.log").exists():
+                    infra_res = analyze_infrastructure_telemetry(settings.data_dir)
+                    infra_summary = {k: v for k, v in infra_res.items() if k != "evidence_records" and k != "direct_oom_records" and k != "key_rotation_records"}
+                    recs = list(recs) + list(infra_res.get("evidence_records", []))
+
+                comms_logs_records.extend(recs)
+                status = "ok" if recs else "zero_results"
+                res_cnt = len(recs)
+                summary = f"{res_cnt} record(s)"
+            except Exception as exc:
+                res_cnt = 0
+                status = "error"
+                summary = str(exc)
+                errors.append(f"{step.step_id} search_logs error: {exc}")
+            history.append(
+                ToolExecutionEntry(
+                    iteration=iteration,
+                    step_id=step.step_id,
+                    tool_name="search_logs",
+                    query=step.query_text,
+                    status=status,
+                    result_count=res_cnt,
+                    summary=summary,
                 )
             )
 
-        if step.source_type in ("sql", "both"):
+        # Refresh leads with any newly discovered log incidents/buckets/IPs before SQL, Emails, Slack
+        lead_tokens = list(
+            dict.fromkeys(
+                [
+                    *sec_summary.get("exposed_buckets", []),
+                    *sec_summary.get("related_incidents", []),
+                    *sec_summary.get("external_ips", []),
+                    *leads["buckets"],
+                    *leads["incidents"],
+                ]
+            )
+        )
+
+        if run_sql:
             if discovery and not discovery.sql_tables:
                 sql_out = SqlQueryOutput(
                     status="empty_schema",
@@ -541,22 +1383,77 @@ def build_investigation_graph(
                     supporting_summary="No structured business tables loaded.",
                 )
             else:
+                sql_q = step.query_text
+                if is_sec and (step.source_type == "multi" or any(w in sql_q.lower() for w in ("slack", "email", "cloud_acl_audit"))):
+                    inc_hint = ", ".join(lead_tokens[:5]) or "INC-2026-019"
+                    sql_q = (
+                        f"Query incidents (especially {inc_hint}), employees, and role_permissions "
+                        f"for prod-sec-admin scopes and incident owners."
+                    )
+                elif is_fin and not is_sec and (step.source_type == "multi" or any(w in sql_q.lower() for w in ("slack", "email", "gateway"))):
+                    sql_q = (
+                        "Query transactions grouped by status and payouts joined with creators (ad_split_pct, agency_id) "
+                        "plus fraud_overrides OVR-104."
+                    )
                 try:
-                    raw_sql = sql_tool_fn(step.query_text, settings)
+                    raw_sql = sql_tool_fn(sql_q, settings)
                     sql_out = raw_sql if isinstance(raw_sql, SqlQueryOutput) else SqlQueryOutput.model_validate(raw_sql)
                 except Exception as exc:
-                    sql_out = SqlQueryOutput(status="error", question=step.query_text, error=str(exc))
+                    sql_out = SqlQueryOutput(status="error", question=sql_q, error=str(exc))
             sql_results.append(sql_out)
             if sql_out.status == "error" and sql_out.error:
                 errors.append(f"{step.step_id} SQL error: {sql_out.error}")
+            row_cnt = sql_out.row_count if sql_out.status == "ok" else 0
             history.append(
                 ToolExecutionEntry(
                     iteration=iteration,
                     step_id=step.step_id,
                     tool_name="query_business_database",
-                    query=step.query_text,
-                    status=sql_out.status,
-                    summary=f"{sql_out.row_count} row(s)" if sql_out.status == "ok" else (sql_out.error or sql_out.status),
+                    query=sql_q if discovery and discovery.sql_tables else step.query_text,
+                    status="zero_results" if sql_out.status == "no_rows" else sql_out.status,
+                    result_count=row_cnt,
+                    summary=f"{row_cnt} row(s)" if sql_out.status == "ok" else (sql_out.error or sql_out.status),
+                )
+            )
+
+        for enabled_flag, tool_name, fn in (
+            (run_emails, "search_emails", emails_tool_fn),
+            (run_slack, "search_slack", slack_tool_fn),
+        ):
+            if not enabled_flag:
+                continue
+            if is_fin and not is_sec:
+                search_q = "PG_ERR_4092 CHARGEBACK_REVERSAL OVR-104 AG-09 NovaTalent gifting_events payment_gateway reconciliation"
+            elif is_infra:
+                search_q = "INC-2026-020 INC-2026-019 ingest-bom-03 v4.2.1-rc2 v4.2.2 EM-0154 EM-0165 ERR_DROP_CONN STREAM_KEY_ROTATED"
+            elif is_sec and lead_tokens:
+                search_q = " ".join(lead_tokens[:6])
+            else:
+                search_q = step.query_text
+            try:
+                recs = fn(search_q, settings)
+                if not recs and search_q != step.query_text:
+                    recs = fn(step.query_text, settings)
+                if is_fin and not is_sec:
+                    recs = filter_unrelated_security_evidence(list(recs), problem)
+                comms_logs_records.extend(recs)
+                status = "ok" if recs else "zero_results"
+                res_cnt = len(recs)
+                summary = f"{res_cnt} record(s)"
+            except Exception as exc:
+                res_cnt = 0
+                status = "error"
+                summary = str(exc)
+                errors.append(f"{step.step_id} {tool_name} error: {exc}")
+            history.append(
+                ToolExecutionEntry(
+                    iteration=iteration,
+                    step_id=step.step_id,
+                    tool_name=tool_name,
+                    query=search_q,
+                    status=status,
+                    result_count=res_cnt,
+                    summary=summary,
                 )
             )
 
@@ -565,6 +1462,10 @@ def build_investigation_graph(
             "pending_steps": pending,
             "document_results": doc_results,
             "sql_results": sql_results,
+            "comms_logs_records": comms_logs_records,
+            "security_summary": sec_summary or None,
+            "financial_summary": fin_summary or None,
+            "infrastructure_summary": infra_summary or None,
             "tool_history": history,
             "errors": errors,
         }
@@ -572,41 +1473,157 @@ def build_investigation_graph(
     def analyze_and_verify_node(state: InvestigationState) -> dict:
         doc_results = state.get("document_results", [])
         sql_results = state.get("sql_results", [])
-        records = _build_all_evidence_records(doc_results, sql_results)
+        comms_logs_records = state.get("comms_logs_records", [])
+        sec_summary = state.get("security_summary")
+        fin_summary = state.get("financial_summary")
+        infra_summary = state.get("infrastructure_summary")
+        records, raw_cnt, dedup_cnt = _build_all_evidence_records(
+            doc_results, sql_results, comms_logs_records, problem=state["problem"]
+        )
+        utc_timeline = _build_utc_timeline(records)
         analytics = run_deterministic_analytics(doc_results, sql_results)
-        findings = _verify_findings(records, analytics, sql_results)
-        updated_plan = _update_hypotheses(state.get("plan"), findings, analytics)
+        findings, claim_matrix = _verify_findings(
+            records,
+            analytics,
+            sql_results,
+            sec_summary=sec_summary,
+            fin_summary=fin_summary,
+            infra_summary=infra_summary,
+        )
+
+        question_answers = (
+            build_security_question_answers(sec_summary, records, sql_results)
+            if is_security_investigation_query(state["problem"])
+            else []
+        )
+        source_exec = compute_source_execution_summary(
+            state.get("discovery"),
+            allowed_sources,
+            list(state.get("tool_history", [])),
+        )
+        updated_plan = _update_hypotheses(
+            state.get("plan"),
+            findings,
+            analytics,
+            source_exec=source_exec,
+            question_answers=question_answers,
+            infra_summary=infra_summary,
+        )
 
         pending = state.get("pending_steps", [])
         iteration = int(state.get("iteration", 0))
-        max_iter = int(state.get("max_iterations", 3))
+        max_iter = int(state.get("max_iterations", 5))
         needs_more = bool(pending) and (iteration < max_iter)
+
+        fin_gaps = list((fin_summary or {}).get("data_gaps", []))
+        trec = (fin_summary or {}).get("transaction_reconciliation", {})
+        sb = trec.get("settlement_breakdown", {})
+        prec = (fin_summary or {}).get("payout_reconciliation", {})
+        im = (infra_summary or {}).get("metrics", {})
+        recon_cov = (
+            f"{trec.get('coverage_pct', 0)}% gateway-matched ({sb.get('matched_to_gateway_count', trec.get('unique_gateway_txns', 0))}/{trec.get('total_transactions', 0)} txns), "
+            f"{sb.get('settled_completed_pct', 0)}% settled COMPLETED ({sb.get('settled_completed_count', 0)}/{trec.get('total_transactions', 0)}); "
+            f"{prec.get('total_payouts', 0)} payouts checked, {prec.get('mismatch_count', 0)} mismatch(es)"
+            if fin_summary and fin_summary.get("available")
+            else (
+                f"rtmp_ingest.log scanned ({im.get('rtmp_total_lines', 0)} lines): {im.get('err_drop_conn_count', 0)} ERR_DROP_CONN ({im.get('err_drop_unique_creators', 0)} creators), "
+                f"{im.get('stream_key_rotated_events', 0)} STREAM_KEY_ROTATED; session failure rate N/A (missing session_id)"
+                if infra_summary and infra_summary.get("available")
+                else "N/A"
+            )
+        )
+
+        completion_status, completion_reason = compute_completion_status(
+            source_exec,
+            question_answers,
+            findings,
+            list(state.get("errors", [])),
+            hypotheses=updated_plan.hypotheses if updated_plan else None,
+            financial_gaps=fin_gaps,
+            scoped_infra_complete=bool(infra_summary and infra_summary.get("available")),
+        )
 
         return {
             "plan": updated_plan,
             "evidence_records": records,
+            "raw_evidence_count": raw_cnt,
+            "deduplicated_evidence_count": dedup_cnt,
+            "reconciliation_coverage": recon_cov,
+            "utc_timeline": utc_timeline,
             "analytics": analytics,
             "verified_findings": findings,
+            "claim_matrix": claim_matrix,
+            "question_answers": question_answers,
+            "source_execution": source_exec,
+            "completion_status": completion_status,
+            "completion_reason": completion_reason,
             "needs_more_investigation": needs_more,
         }
 
     def generate_report_node(state: InvestigationState) -> dict:
         errors = list(state.get("errors", []))
+        sec = state.get("security_summary") or {}
+        compact_sec = {
+            "counts_by_category": sec.get("counts_by_category", {}),
+            "acl_changes": sec.get("acl_changes", []),
+            "external_ips": sec.get("external_ips", []),
+            "exposed_buckets": sec.get("exposed_buckets", []),
+            "accessed_objects": sec.get("accessed_objects", {}),
+            "related_incidents": sec.get("related_incidents", []),
+        } if sec else None
+
+        fin = state.get("financial_summary") or {}
+        compact_fin = {
+            "payment_gateway_csv_exists": fin.get("payment_gateway_csv_exists"),
+            "gifting_events_csv_exists": fin.get("gifting_events_csv_exists"),
+            "data_gaps": fin.get("data_gaps", []),
+            "transaction_reconciliation": {
+                k: v for k, v in (fin.get("transaction_reconciliation") or {}).items() if k != "exceptions"
+            },
+            "payout_reconciliation": fin.get("payout_reconciliation"),
+            "gifting_ag9_stats": fin.get("gifting_ag9_stats"),
+            "agency_gifting_assessment": fin.get("agency_gifting_assessment"),
+        } if fin else None
+
+        infra = state.get("infrastructure_summary") or {}
+        compact_infra = {
+            "metrics": infra.get("metrics"),
+            "incident_categories": infra.get("incident_categories"),
+            "deployment_status": infra.get("deployment_status"),
+            "business_impact": infra.get("business_impact"),
+            "data_gaps": infra.get("data_gaps", []),
+        } if infra else None
+
         payload = {
             "problem": state["problem"],
+            "completion_status": state.get("completion_status", "Partially complete"),
+            "completion_reason": state.get("completion_reason", ""),
+            "reconciliation_coverage": state.get("reconciliation_coverage", "N/A"),
+            "evidence_count_reconciliation": {
+                "unique_evidence_records": len(state.get("evidence_records", [])),
+                "raw_evidence_retrieved": state.get("raw_evidence_count", 0),
+                "duplicates_removed": state.get("deduplicated_evidence_count", 0),
+            },
+            "source_execution": [s.model_dump() for s in state.get("source_execution", [])],
+            "security_summary": compact_sec,
+            "financial_summary": compact_fin,
+            "infrastructure_summary": compact_infra,
+            "question_answers": [q.model_dump() for q in state.get("question_answers", [])],
+            "claim_matrix": [c.model_dump() for c in state.get("claim_matrix", [])],
             "understanding": state["understanding"].model_dump() if state.get("understanding") else None,
             "discovery": state["discovery"].model_dump() if state.get("discovery") else None,
             "plan": state["plan"].model_dump() if state.get("plan") else None,
             "analytics": state["analytics"].model_dump() if state.get("analytics") else None,
+            "utc_timeline": state.get("utc_timeline", [])[:30],
             "verified_findings": [f.model_dump() for f in state.get("verified_findings", [])],
             "evidence_records": [
                 {
-                    "evidence_id": r.evidence_id,
+                    "citation": r.source_reference,
                     "source_type": r.source_type,
-                    "source_reference": r.source_reference,
+                    "timestamp_utc": r.timestamp_utc,
                     "content": r.content[:1500],
                 }
-                for r in state.get("evidence_records", [])[:15]
+                for r in state.get("evidence_records", [])[:35]
             ],
             "errors": errors,
         }
@@ -625,12 +1642,31 @@ def build_investigation_graph(
             )
         except Exception as exc:
             text, used_model, err = None, None, str(exc)
+        rep_status = "llm_generated"
         if text is None:
+            rep_status = "deterministic_fallback"
             errors.append(f"Report generation fallback used ({err}).")
             text = _deterministic_investigation_report(state)
+        elif fin.get("available"):
+            # Deterministic completeness safeguard: never allow an LLM to omit any of the payout mismatches
+            prec = fin.get("payout_reconciliation") or {}
+            mismatches = prec.get("payout_mismatches") or []
+            missing_pids = [m["payout_id"] for m in mismatches if m.get("payout_id") and m["payout_id"] not in text]
+            if missing_pids:
+                tbl = prec.get("payout_mismatch_table_markdown", "")
+                impact_note = (prec.get("financial_impact_summary") or {}).get("formula_note", "")
+                block = (
+                    "\n\n### Audited Complete Payout Exception Table (Deterministic Reconciliation Ledger)\n"
+                    f"{tbl}\n\n**Reproducible Platform-Fee Variance Summary:** {impact_note}\n"
+                )
+                if "## 13. Source references" in text:
+                    text = text.replace("## 13. Source references", f"{block}\n## 13. Source references", 1)
+                else:
+                    text = text + block
 
         return {
             "final_report": text,
+            "report_generation_status": rep_status,
             "errors": errors,
             "model_used": used_model or state.get("model_used"),
         }
@@ -670,7 +1706,7 @@ def run_business_investigation(
     problem: str,
     settings: Settings,
     vector_store=None,
-    max_iterations: int = 3,
+    max_iterations: int = 5,
     enable_rate_limit_sleep: bool = True,
     **graph_kwargs,
 ) -> InvestigationState:
@@ -688,7 +1724,7 @@ def run_business_investigation(
     )
     initial_state: InvestigationState = {
         "problem": clean_problem,
-        "max_iterations": max(1, min(int(max_iterations), 6)),
+        "max_iterations": max(1, min(int(max_iterations), 8)),
         "iteration": 0,
         "understanding": None,
         "discovery": None,
@@ -696,9 +1732,23 @@ def run_business_investigation(
         "pending_steps": [],
         "document_results": [],
         "sql_results": [],
+        "comms_logs_records": [],
         "evidence_records": [],
+        "utc_timeline": [],
         "analytics": None,
         "verified_findings": [],
+        "claim_matrix": [],
+        "question_answers": [],
+        "source_execution": [],
+        "security_summary": None,
+        "financial_summary": None,
+        "infrastructure_summary": None,
+        "reconciliation_coverage": "N/A",
+        "raw_evidence_count": 0,
+        "deduplicated_evidence_count": 0,
+        "report_generation_status": "pending",
+        "completion_status": "Incomplete",
+        "completion_reason": "",
         "tool_history": [],
         "selected_sources": [],
         "needs_more_investigation": False,

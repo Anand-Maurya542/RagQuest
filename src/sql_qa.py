@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import re
 
 from src.config import Settings
-from src.llm import build_chat_model, invoke_with_fallback
+from src.llm import build_chat_model, invoke_with_fallback, is_transient_capacity_error, message_text
 from src.models import SqlAnswerResult, TableSchemaInfo
+from src.orchestrator_schemas import SqlGenerationPlan
 from src.prompts import (
     SQL_ANSWER_SYSTEM_PROMPT,
     SQL_GENERATION_SYSTEM_PROMPT,
@@ -14,9 +16,11 @@ from src.prompts import (
 from src.sql_executor import execute_read_only_sql
 from src.sql_schema import format_schema_for_prompt, inspect_business_schema
 
+_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
+
 
 def parse_sql_generation_json(raw_text: str) -> dict:
-    """Parse JSON returned by the NL-to-SQL model, stripping optional markdown fences."""
+    """Parse JSON returned by the NL-to-SQL model, tolerating fences and raw control newlines."""
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
@@ -26,14 +30,88 @@ def parse_sql_generation_json(raw_text: str) -> dict:
             lines = lines[:-1]
         cleaned = "\n".join(lines).strip()
 
-    try:
-        parsed = json.loads(cleaned)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Model did not return valid JSON for SQL generation: {exc}") from exc
+    parsed = None
+    last_exc: Exception | None = None
+    candidates = [cleaned]
+    obj_match = _JSON_OBJECT_RE.search(cleaned)
+    if obj_match and obj_match.group(0) != cleaned:
+        candidates.append(obj_match.group(0))
 
+    for candidate in candidates:
+        for strict_mode in (True, False):
+            try:
+                parsed = json.loads(candidate, strict=strict_mode)
+                break
+            except json.JSONDecodeError as exc:
+                last_exc = exc
+        if parsed is not None:
+            break
+
+    if parsed is None:
+        raise ValueError(f"Model did not return valid JSON for SQL generation: {last_exc}") from last_exc
     if not isinstance(parsed, dict):
         raise ValueError("SQL generation JSON must be an object.")
-    return parsed
+    validated = SqlGenerationPlan.model_validate(parsed)
+    return validated.model_dump()
+
+
+def generate_sql_plan(
+    messages: list[tuple[str, str]],
+    settings: Settings,
+    llm=None,
+    model_factory=build_chat_model,
+) -> tuple[SqlGenerationPlan | None, str | None, str | None]:
+    """Generate a validated SqlGenerationPlan preferring Gemini structured output with safe JSON fallback."""
+    if llm is not None:
+        raw_text, model_used, gen_error = invoke_with_fallback(
+            messages,
+            settings,
+            llm=llm,
+            model_factory=model_factory,
+        )
+        if raw_text is None:
+            return None, model_used, gen_error
+        try:
+            plan_dict = parse_sql_generation_json(raw_text)
+            return SqlGenerationPlan.model_validate(plan_dict), model_used, None
+        except Exception as exc:
+            return None, model_used, str(exc)
+
+    candidate_models = (settings.chat_model, *settings.chat_fallback_models)
+    last_err: Exception | None = None
+    for model_name in candidate_models:
+        try:
+            chat_model = model_factory(settings, model_name=model_name)
+            structured = chat_model.with_structured_output(SqlGenerationPlan)
+            raw_out = structured.invoke(messages)
+            if isinstance(raw_out, SqlGenerationPlan):
+                return raw_out, model_name, None
+            if isinstance(raw_out, dict):
+                return SqlGenerationPlan.model_validate(raw_out), model_name, None
+            # Some mocks/wrappers return AIMessage text even on with_structured_output
+            txt = message_text(getattr(raw_out, "content", raw_out))
+            return SqlGenerationPlan.model_validate(parse_sql_generation_json(txt)), model_name, None
+        except Exception as exc:
+            last_err = exc
+            if is_transient_capacity_error(exc):
+                continue
+            # Try plain JSON generation fallback once on this model before failing over
+            try:
+                raw_text, used_m, g_err = invoke_with_fallback(
+                    messages,
+                    settings,
+                    model_factory=model_factory,
+                )
+                if raw_text is not None:
+                    plan_dict = parse_sql_generation_json(raw_text)
+                    return SqlGenerationPlan.model_validate(plan_dict), used_m or model_name, None
+                if g_err:
+                    last_err = RuntimeError(g_err)
+            except Exception as inner_exc:
+                last_err = inner_exc
+            break
+
+    return None, None, str(last_err) if last_err else "SQL structured generation failed."
 
 
 def answer_sql_question(
@@ -67,34 +145,24 @@ def answer_sql_question(
         ("human", build_sql_generation_prompt(clean_question, schema_text, settings.max_sql_rows)),
     ]
 
-    raw_plan, model_used, gen_error = invoke_with_fallback(
+    plan_obj, model_used, gen_error = generate_sql_plan(
         gen_messages,
         settings,
         llm=llm,
         model_factory=model_factory,
     )
-    if raw_plan is None:
+    if plan_obj is None:
         return SqlAnswerResult(
             question=clean_question,
             sql=None,
-            answer="Could not generate a SQL query because the chat model is temporarily unavailable.",
+            answer=f"Could not generate a valid SQL plan: {gen_error}",
+            model_used=model_used,
             error=gen_error,
         )
 
-    try:
-        plan = parse_sql_generation_json(raw_plan)
-    except ValueError as exc:
-        return SqlAnswerResult(
-            question=clean_question,
-            sql=None,
-            answer=f"SQL generation returned an unparseable response: {exc}",
-            model_used=model_used,
-            error=str(exc),
-        )
-
-    can_answer = bool(plan.get("can_answer"))
-    candidate_sql = (plan.get("sql") or "").strip() if plan.get("sql") else ""
-    reason = str(plan.get("reason") or "").strip()
+    can_answer = bool(plan_obj.can_answer)
+    candidate_sql = (plan_obj.sql or "").strip()
+    reason = plan_obj.reason.strip()
 
     if not can_answer or not candidate_sql:
         return SqlAnswerResult(

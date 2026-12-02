@@ -5,6 +5,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from src.comms_logs import get_five_source_availability
 from src.config import get_settings
 from src.ingestion import SUPPORTED_EXTENSIONS, index_file_bytes, validate_file_input
 from src.investigation_graph import run_business_investigation
@@ -65,6 +66,26 @@ def _render_evidence_items(sources: list[dict | EvidenceItem], expanded: bool = 
             st.caption(item["content"][:1200])
 
 
+def _render_evidence_grouped_by_source(records: list[dict]) -> None:
+    """Group unified evidence dicts by source type and display organizer citations + UTC timestamps."""
+    labels = {
+        "document": "Documents (`[DOC: file#pN]`)",
+        "sql": "Structured SQL (`[SQL: table:pk]`)",
+        "log": "Operational Logs (`[LOG: file:line]`)",
+        "email": "Corporate Emails (`[EMAIL: id]`)",
+        "slack": "Slack Messages (`[SLACK: id]`)",
+    }
+    for src_type, heading in labels.items():
+        typed = [r for r in records if r.get("source_type") == src_type]
+        if not typed:
+            continue
+        st.markdown(f"**{heading} — {len(typed)} item(s)**")
+        for rec in typed:
+            ts = f" · UTC: `{rec['timestamp_utc']}`" if rec.get("timestamp_utc") else ""
+            st.markdown(f"- **`[{rec['evidence_id']}]`** `{rec['source_reference']}`{ts}")
+            st.caption(rec.get("content", "")[:600])
+
+
 def _render_orchestration_details(payload: dict, expanded: bool = False) -> None:
     route = payload.get("route", "unknown")
     route_reason = payload.get("route_explanation", "")
@@ -85,7 +106,7 @@ def _render_orchestration_details(payload: dict, expanded: bool = False) -> None
 
     with st.expander("Orchestration details, evidence citations & tool outputs", expanded=expanded):
         if tool_status:
-            st.markdown("**Tool execution status**")
+            st.markdown("**Source-specific retrieval status**")
             st.json(tool_status)
 
         if errors:
@@ -94,17 +115,33 @@ def _render_orchestration_details(payload: dict, expanded: bool = False) -> None
                 st.warning(err)
 
         if evidence_records:
-            st.markdown("**Aggregated evidence citations**")
-            for rec in evidence_records:
-                st.markdown(f"- **`[{rec['evidence_id']}]`** ({rec['source_type']}) — `{rec['source_reference']}`")
+            st.markdown("**Evidence grouped by source type**")
+            _render_evidence_grouped_by_source(evidence_records)
+
+        timeline_rows = [
+            {
+                "timestamp_utc": r["timestamp_utc"],
+                "source_type": r["source_type"],
+                "citation": r["source_reference"],
+                "preview": " ".join(str(r.get("content", "")).split())[:140],
+            }
+            for r in evidence_records
+            if r.get("timestamp_utc")
+        ]
+        if timeline_rows:
+            timeline_rows.sort(key=lambda x: x["timestamp_utc"])
+            st.markdown("**UTC Event Timeline**")
+            st.dataframe(pd.DataFrame(timeline_rows), width="stretch", hide_index=True)
 
         if sql_details and sql_details.get("sql"):
             st.markdown("**SQL query details**")
             st.code(sql_details["sql"], language="sql")
+            row_cites = sql_details.get("row_citations") or []
             st.caption(
                 f"Tables: {', '.join(sql_details.get('table_names', [])) or 'N/A'} | "
                 f"Rows: {sql_details.get('row_count', 0)}"
                 + (f" | {sql_details['execution_ms']} ms" if sql_details.get("execution_ms") is not None else "")
+                + (f" | Citations: {', '.join(row_cites[:5])}" if row_cites else "")
             )
             if sql_details.get("rows"):
                 st.dataframe(pd.DataFrame(sql_details["rows"]), width="stretch", hide_index=True)
@@ -117,8 +154,10 @@ def _render_orchestration_details(payload: dict, expanded: bool = False) -> None
                 st.caption(chunk["text"][:1000])
 
         if analysis:
-            if analysis.get("numeric_comparisons") or analysis.get("conflicts"):
-                st.markdown("**Deterministic cross-source analysis**")
+            if analysis.get("observations") or analysis.get("numeric_comparisons") or analysis.get("conflicts"):
+                st.markdown("**Cross-source findings & deterministic analysis**")
+                for obs in analysis.get("observations", []):
+                    st.markdown(f"- {obs}")
                 for conflict in analysis.get("conflicts", []):
                     st.warning(conflict)
                 if analysis.get("numeric_comparisons"):
@@ -233,6 +272,39 @@ with st.sidebar:
         st.warning(f"Could not inspect SQL schema: {exc}")
 
     st.divider()
+    st.subheader("Five-Source MWI Inventory")
+    try:
+        five_avail = get_five_source_availability(settings)
+        doc_av = five_avail.get("documents", {})
+        sql_av = five_avail.get("sqlite", {})
+        log_av = five_avail.get("logs", {})
+        email_av = five_avail.get("emails", {})
+        slack_av = five_avail.get("slack", {})
+        docs_ready = bool(doc_av.get("available") or doc_av.get("files_in_folder", 0) > 0)
+        st.caption(
+            f"{'✅' if docs_ready else '⚪'} Documents: "
+            f"{doc_av.get('files_in_folder', 0)} file(s), {doc_av.get('chunks', 0)} chunks"
+        )
+        st.caption(
+            f"{'✅' if sql_av.get('available') else '⚪'} SQLite DB: "
+            f"{sql_av.get('tables', 0)} tables, {sql_av.get('rows', 0)} rows"
+        )
+        st.caption(
+            f"{'✅' if log_av.get('available') else '⚪'} Logs: "
+            f"{log_av.get('files', 0)} files, {log_av.get('records', 0)} records"
+        )
+        st.caption(
+            f"{'✅' if email_av.get('available') else '⚪'} Emails: "
+            f"{email_av.get('emails', 0)} emails, {email_av.get('attachments', 0)} attachments"
+        )
+        st.caption(
+            f"{'✅' if slack_av.get('available') else '⚪'} Slack: "
+            f"{slack_av.get('messages', 0)} msgs across {slack_av.get('channels', 0)} channels"
+        )
+    except Exception as exc:
+        st.warning(f"Could not inspect 5-source directory: {exc}")
+
+    st.divider()
     st.caption(f"Docs folder: {settings.documents_dir}")
     st.caption(f"Structured folder: {settings.structured_dir}")
 
@@ -247,11 +319,26 @@ orch_tab, doc_tab, sql_tab, inv_tab = st.tabs(
 )
 
 with orch_tab:
-    st.header("Ask questions across documents and PostgreSQL tables")
+    st.header("Ask questions across MWI's five data sources")
     st.caption(
-        "LangGraph `StateGraph` classifies each question (`documents`, `sql`, `both`, or `direct`), "
-        "runs only required tools, aggregates evidence, performs deterministic checks, and synthesizes a 6-part report."
+        "LangGraph `StateGraph` classifies each question (`documents`, `sql`, `logs`, `emails`, `slack`, `both`, `multi`, or `direct`), "
+        "runs only required tools with organizer citations and strict UTC/INR formatting, and synthesizes a 6-part report."
     )
+
+    orch_source_mode = st.radio(
+        "Source routing mode",
+        ["Auto-select sources", "Manual source filter"],
+        horizontal=True,
+        key="orch_source_mode",
+    )
+    orch_selected_sources = None
+    if orch_source_mode == "Manual source filter":
+        orch_selected_sources = st.multiselect(
+            "Enabled sources",
+            ["documents", "sql", "logs", "emails", "slack"],
+            default=["documents", "sql", "logs", "emails", "slack"],
+            key="orch_manual_sources",
+        )
 
     if "orchestrator_history" not in st.session_state:
         st.session_state.orchestrator_history = []
@@ -275,7 +362,12 @@ with orch_tab:
             store = get_store_or_error(show_ui_error=False)
             try:
                 with st.spinner("Classifying query, running LangGraph workflow, and synthesizing evidence..."):
-                    final_state = run_orchestrator(orch_question, settings, vector_store=store)
+                    final_state = run_orchestrator(
+                        orch_question,
+                        settings,
+                        vector_store=store,
+                        enabled_sources=orch_selected_sources,
+                    )
                 st.markdown(final_state["final_response"])
                 details = _serialize_orchestrator_state(final_state)
                 if details.get("model_used") and details["model_used"] != settings.chat_model:
@@ -581,9 +673,24 @@ with inv_tab:
         height=100,
         key="m5_problem_input",
     )
+    inv_source_mode = st.radio(
+        "Investigation source selection",
+        ["Auto-select all 5 sources", "Manual source selection"],
+        horizontal=True,
+        key="inv_source_mode",
+    )
+    inv_selected_sources = None
+    if inv_source_mode == "Manual source selection":
+        inv_selected_sources = st.multiselect(
+            "Allowed investigation sources",
+            ["documents", "sql", "logs", "emails", "slack"],
+            default=["documents", "sql", "logs", "emails", "slack"],
+            key="inv_manual_sources",
+        )
+
     m5_col1, m5_col2 = st.columns([1, 3])
     with m5_col1:
-        max_iter = st.number_input("Max investigation iterations", min_value=1, max_value=5, value=3, step=1)
+        max_iter = st.number_input("Max investigation iterations", min_value=1, max_value=6, value=5, step=1)
     with m5_col2:
         st.write("")
         run_inv_clicked = st.button(
@@ -594,14 +701,16 @@ with inv_tab:
         )
 
     if run_inv_clicked and problem_input.strip():
+        st.session_state.latest_investigation = None
         store = get_store_or_error(show_ui_error=False)
         try:
-            with st.spinner("Running problem understanding, data discovery, iterative tool execution, and report synthesis..."):
+            with st.spinner("Running problem understanding, data discovery, iterative 5-source tool execution, and report synthesis..."):
                 inv_state = run_business_investigation(
                     problem_input.strip(),
                     settings,
                     vector_store=store,
                     max_iterations=int(max_iter),
+                    enabled_sources=inv_selected_sources,
                 )
             st.session_state.latest_investigation = inv_state
         except Exception as exc:
@@ -616,19 +725,64 @@ with inv_tab:
         findings = inv_state.get("verified_findings", [])
         records = inv_state.get("evidence_records", [])
         history = inv_state.get("tool_history", [])
+        source_exec = inv_state.get("source_execution", [])
+        claim_matrix = inv_state.get("claim_matrix", [])
+        question_answers = inv_state.get("question_answers", [])
+        completion_status = inv_state.get("completion_status", "Partially complete")
+        completion_reason = inv_state.get("completion_reason", "")
+        recon_cov = inv_state.get("reconciliation_coverage", "N/A")
+        raw_ev_cnt = inv_state.get("raw_evidence_count", len(records))
+        dedup_ev_cnt = inv_state.get("deduplicated_evidence_count", 0)
+        rep_status = inv_state.get("report_generation_status", "llm_generated")
         errors = inv_state.get("errors", [])
 
-        st.success(
-            f"Investigation complete | Category: `{understanding.problem_category if understanding else 'unknown'}` | "
-            f"Iterations: {inv_state.get('iteration', 0)}/{inv_state.get('max_iterations', 3)} | "
-            f"Evidence records: {len(records)} | Verified findings: {len(findings)}"
+        status_summary = (
+            f"Completion: **{completion_status}** | Report: `{rep_status}` | "
+            f"Category: `{understanding.problem_category if understanding else 'unknown'}` | "
+            f"Iterations: {inv_state.get('iteration', 0)}/{inv_state.get('max_iterations', 5)} | "
+            f"Unique evidence: {len(records)} ({raw_ev_cnt} raw, {dedup_ev_cnt} deduplicated) | "
+            f"Verified findings: {len(findings)}"
+            + (f" | Reconciliation: `{recon_cov}`" if recon_cov and recon_cov != "N/A" else "")
         )
+        if completion_status == "Complete":
+            st.success(status_summary)
+        elif completion_status == "Failed":
+            st.error(status_summary + (f" — {completion_reason}" if completion_reason else ""))
+        else:
+            st.warning(status_summary + (f" — {completion_reason}" if completion_reason else ""))
+
         if inv_state.get("selected_sources"):
-            st.caption("Selected data sources: " + " | ".join(inv_state["selected_sources"]))
+            st.caption("Available selected data sources: " + " | ".join(inv_state["selected_sources"]))
         if errors:
             with st.expander(f"Warnings / fallback notices ({len(errors)})"):
                 for err in errors:
                     st.warning(err)
+
+        if source_exec:
+            with st.expander("0. Source Execution Transparency (Available vs Selected vs Executed vs Results)", expanded=True):
+                st.dataframe(
+                    pd.DataFrame([s.model_dump() for s in source_exec]),
+                    width="stretch",
+                    hide_index=True,
+                )
+
+        if question_answers:
+            with st.expander("10-Question Security Investigation Checklist", expanded=True):
+                for qa in question_answers:
+                    cites = ", ".join(qa.source_references) if qa.source_references else "None"
+                    st.markdown(
+                        f"**Q{qa.question_number}. {qa.question}**  \n"
+                        f"*Status:* `{qa.classification}` — {qa.answer}  \n"
+                        f"*Sources:* `{cites}`"
+                    )
+
+        if claim_matrix:
+            with st.expander(f"Claim-to-Evidence Matrix ({len(claim_matrix)} claim(s))", expanded=False):
+                st.dataframe(
+                    pd.DataFrame([c.model_dump() for c in claim_matrix]),
+                    width="stretch",
+                    hide_index=True,
+                )
 
         if plan:
             with st.expander("1. Investigation Plan & Hypotheses", expanded=True):
@@ -670,7 +824,7 @@ with inv_tab:
                 ev_map = {r.evidence_id: r for r in records}
                 for f in findings:
                     st.markdown(
-                        f"**[{f.finding_id}]** {f.claim}  \n"
+                        f"**[{f.finding_id}]** (`{f.evidence_classification}`) {f.claim}  \n"
                         f"*Confidence:* `{f.confidence}` | *Source:* `{f.source_reference}` | "
                         f"*Method:* {f.calculation_methodology}"
                     )
@@ -682,13 +836,16 @@ with inv_tab:
                             st.code(f"[{rec.evidence_id}] {rec.source_reference}\n{rec.content[:600]}", language="text")
 
         if records:
-            with st.expander(f"5. All Collected Evidence Records ({len(records)})"):
-                for rec in records:
-                    st.markdown(f"**[{rec.evidence_id}]** ({rec.source_type}) `{rec.source_reference}`")
-                    st.caption(rec.content[:900])
+            with st.expander(f"5. All Collected Evidence Records Grouped by Source ({len(records)})"):
+                _render_evidence_grouped_by_source([r.model_dump() for r in records])
+
+        utc_timeline = inv_state.get("utc_timeline", [])
+        if utc_timeline:
+            with st.expander(f"6. UTC Investigation Timeline ({len(utc_timeline)} timestamped events)", expanded=False):
+                st.dataframe(pd.DataFrame(utc_timeline), width="stretch", hide_index=True)
 
         if analytics and (analytics.trends or analytics.segment_comparisons or analytics.correlations or analytics.contradictions):
-            with st.expander("6. Deterministic Python Analytics"):
+            with st.expander("7. Deterministic Python Analytics & Cross-Source Findings"):
                 for c in analytics.contradictions:
                     st.warning(f"Contradiction: {c}")
                 if analytics.trends:

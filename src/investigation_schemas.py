@@ -31,13 +31,19 @@ class ProblemUnderstanding(BaseModel):
 
 
 class DataDiscoverySummary(BaseModel):
-    """Inventory of available document and SQL sources, relationships, gaps, and quality checks."""
+    """Inventory of available five-source MWI data, relationships, gaps, and quality checks."""
 
     document_sources: list[dict[str, Any]] = Field(default_factory=list)
     document_count: int = 0
     chunk_count: int = 0
     sql_tables: list[dict[str, Any]] = Field(default_factory=list)
     table_relationships: list[str] = Field(default_factory=list)
+    log_files: list[dict[str, Any]] = Field(default_factory=list)
+    email_count: int = 0
+    email_attachment_count: int = 0
+    slack_message_count: int = 0
+    slack_channel_count: int = 0
+    source_availability: dict[str, Any] = Field(default_factory=dict)
     missing_data_gaps: list[str] = Field(default_factory=list)
     data_quality_issues: list[str] = Field(default_factory=list)
 
@@ -48,15 +54,24 @@ class InvestigationHypothesis(BaseModel):
     hypothesis_id: str
     statement: str
     required_evidence: str = ""
-    status: Literal["untested", "supported", "refuted", "inconclusive"] = "untested"
+    status: Literal[
+        "untested",
+        "not_investigated",
+        "supported",
+        "confirmed",
+        "refuted",
+        "not_supported",
+        "inconclusive",
+    ] = "untested"
+    evidence_note: str = ""
 
 
 class InvestigationStepPlan(BaseModel):
-    """One concrete investigation step targeting documents, SQL, or both."""
+    """One concrete investigation step targeting one or more of the five sources."""
 
     step_id: str
     subquestion: str
-    source_type: Literal["documents", "sql", "both"] = "both"
+    source_type: Literal["documents", "sql", "both", "logs", "emails", "slack", "multi"] = "both"
     query_text: str
     expected_output: str = ""
 
@@ -84,17 +99,74 @@ class DeterministicAnalyticsResult(BaseModel):
     correlations: list[dict[str, Any]] = Field(default_factory=list)
     missing_data_flags: list[str] = Field(default_factory=list)
     contradictions: list[str] = Field(default_factory=list)
+    non_comparable_scopes: list[dict[str, Any]] = Field(default_factory=list)
+
+
+EvidenceClassification = Literal[
+    "CONFIRMED",
+    "SUPPORTED",
+    "INCONCLUSIVE",
+    "NOT_SUPPORTED",
+    "POLICY_ONLY",
+    "NON_COMPARABLE_SCOPE",
+]
+CompletionStatus = Literal["Complete", "Partially complete", "Incomplete", "Failed"]
+
+
+class SourceExecutionRecord(BaseModel):
+    """Per-source transparency record distinguishing availability, selection, execution, and results."""
+
+    source_name: Literal["documents", "sql", "logs", "emails", "slack"]
+    available: bool = False
+    selected: bool = False
+    executed: bool = False
+    successful_calls: int = 0
+    failed_calls: int = 0
+    result_count: int = 0
+    status: Literal[
+        "relevant_evidence",
+        "zero_results",
+        "failed",
+        "not_executed",
+        "unavailable",
+    ] = "unavailable"
+    detail: str = ""
+
+
+class ClaimEvidenceEntry(BaseModel):
+    """Claim-to-evidence matrix entry preserving exact organizer source citations."""
+
+    claim_id: str
+    claim_text: str
+    supporting_evidence_ids: list[str] = Field(default_factory=list)
+    contradictory_evidence_ids: list[str] = Field(default_factory=list)
+    source_references: list[str] = Field(default_factory=list)
+    classification: EvidenceClassification = "INCONCLUSIVE"
+    confidence: Literal["high", "medium", "low"] = "medium"
+    limitations: str = ""
+
+
+class InvestigationQuestionAnswer(BaseModel):
+    """Explicit answer row for the 10 mandatory security investigation questions."""
+
+    question_number: int
+    question: str
+    classification: EvidenceClassification = "INCONCLUSIVE"
+    answer: str
+    source_references: list[str] = Field(default_factory=list)
 
 
 class VerifiedFinding(BaseModel):
-    """Traceable finding backed by exact evidence IDs, references, and calculation notes."""
+    """Traceable finding backed by exact evidence IDs, references, classification, and calculation notes."""
 
     finding_id: str
     claim: str
     evidence_ids: list[str] = Field(default_factory=list)
+    contradictory_evidence_ids: list[str] = Field(default_factory=list)
     supporting_source: str
     source_reference: str
     page_or_sql_ref: str
+    evidence_classification: EvidenceClassification = "INCONCLUSIVE"
     calculation_methodology: str = "Direct observation (no arithmetic transformation)"
     confidence: Literal["high", "medium", "low"] = "medium"
     limitations: str = ""
@@ -108,6 +180,7 @@ class ToolExecutionEntry(BaseModel):
     tool_name: str
     query: str
     status: str
+    result_count: int = 0
     summary: str = ""
 
 
@@ -123,9 +196,23 @@ class InvestigationState(TypedDict):
     pending_steps: list[InvestigationStepPlan]
     document_results: list[DocumentSearchOutput]
     sql_results: list[SqlQueryOutput]
+    comms_logs_records: list[EvidenceRecord]
     evidence_records: list[EvidenceRecord]
+    utc_timeline: list[dict[str, Any]]
     analytics: DeterministicAnalyticsResult | None
     verified_findings: list[VerifiedFinding]
+    claim_matrix: list[ClaimEvidenceEntry]
+    question_answers: list[InvestigationQuestionAnswer]
+    source_execution: list[SourceExecutionRecord]
+    security_summary: dict[str, Any] | None
+    financial_summary: dict[str, Any] | None
+    infrastructure_summary: dict[str, Any] | None
+    reconciliation_coverage: str
+    raw_evidence_count: int
+    deduplicated_evidence_count: int
+    report_generation_status: str
+    completion_status: CompletionStatus
+    completion_reason: str
     tool_history: list[ToolExecutionEntry]
     selected_sources: list[str]
     needs_more_investigation: bool

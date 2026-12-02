@@ -4,6 +4,7 @@ import json
 
 from langgraph.graph import END, START, StateGraph
 
+from src.comms_logs import get_five_source_availability
 from src.config import Settings
 from src.evidence_analysis import analyze_evidence, build_evidence_records
 from src.llm import build_chat_model, invoke_with_fallback, is_transient_capacity_error
@@ -23,13 +24,52 @@ from src.prompts import (
     build_final_synthesis_prompt,
 )
 from src.sql_schema import list_business_tables
-from src.tools import query_business_database, search_documents
+from src.tools import (
+    query_business_database,
+    search_documents,
+    search_emails_tool,
+    search_logs_tool,
+    search_slack_tool,
+)
 from src.vector_store import get_index_stats
 
 _GREETING_WORDS = {"hi", "hello", "hey", "thanks", "thank you", "good morning", "good evening"}
+_COMMS_LOG_TOOLS = ("logs", "emails", "slack")
 
 
-def _fallback_classification(question: str, has_docs: bool, has_sql: bool) -> QueryClassification:
+def _resolve_selected_tools(
+    classification: QueryClassification | None,
+    enabled_sources: list[str] | None = None,
+) -> list[str]:
+    if classification is None or classification.route == "direct":
+        return []
+    if classification.selected_tools:
+        tools = list(dict.fromkeys(classification.selected_tools))
+    else:
+        route_map = {
+            "documents": ["documents"],
+            "sql": ["sql"],
+            "logs": ["logs"],
+            "emails": ["emails"],
+            "slack": ["slack"],
+            "both": ["documents", "sql"],
+            "multi": ["documents", "sql", "logs", "emails", "slack"],
+        }
+        tools = route_map.get(classification.route, [])
+    if enabled_sources is not None:
+        allowed = set(enabled_sources)
+        tools = [t for t in tools if t in allowed]
+    return tools
+
+
+def _fallback_classification(
+    question: str,
+    has_docs: bool,
+    has_sql: bool,
+    has_logs: bool = False,
+    has_emails: bool = False,
+    has_slack: bool = False,
+) -> QueryClassification:
     lowered = question.strip().lower().rstrip("!.?")
     if lowered in _GREETING_WORDS:
         return QueryClassification(
@@ -37,12 +77,47 @@ def _fallback_classification(question: str, has_docs: bool, has_sql: bool) -> Qu
             analysis_goal="Respond conversationally.",
             explanation="Fallback heuristic classified greeting as direct.",
         )
+
+    matched: list[str] = []
+    if has_logs and any(k in lowered for k in ("log", "rtmp", "acl", "gateway", "ingest", "infra", "error rate", "latency")):
+        matched.append("logs")
+    if has_emails and any(k in lowered for k in ("email", "mail", "inbox", "attachment", "dmca", "vendor", "bank")):
+        matched.append("emails")
+    if has_slack and any(k in lowered for k in ("slack", "thread", "war-room", "channel", "#")):
+        matched.append("slack")
+
+    if matched:
+        if has_docs:
+            matched.append("documents")
+        if has_sql:
+            matched.append("sql")
+        matched = list(dict.fromkeys(matched))
+        route = matched[0] if len(matched) == 1 else "multi"
+        return QueryClassification(
+            route=route,
+            selected_tools=matched,
+            document_query=question if "documents" in matched else "",
+            sql_question=question if "sql" in matched else "",
+            comms_logs_query=question,
+            analysis_goal="Gather and synthesize multi-source evidence.",
+            explanation="Fallback heuristic matched logs/emails/Slack keywords.",
+        )
+
     if has_docs and has_sql:
         route = "both"
     elif has_sql:
         route = "sql"
     elif has_docs:
         route = "documents"
+    elif has_logs or has_emails or has_slack:
+        tools = [t for t, ok in (("logs", has_logs), ("emails", has_emails), ("slack", has_slack)) if ok]
+        return QueryClassification(
+            route=tools[0] if len(tools) == 1 else "multi",
+            selected_tools=tools,
+            comms_logs_query=question,
+            analysis_goal="Gather available operational evidence.",
+            explanation="Fallback classification selected available logs/comms sources.",
+        )
     else:
         route = "direct"
     return QueryClassification(
@@ -59,8 +134,10 @@ def _format_evidence_for_synthesis(records: list[EvidenceRecord]) -> str:
         return "No supporting evidence records were retrieved."
     blocks: list[str] = []
     for rec in records:
+        ts_line = f"UTC Timestamp: {rec.timestamp_utc}\n" if rec.timestamp_utc else ""
         blocks.append(
             f"[{rec.evidence_id}] ({rec.source_type.upper()}) {rec.source_reference}\n"
+            f"{ts_line}"
             f"<untrusted_evidence>\n{rec.content[:2500]}\n</untrusted_evidence>"
         )
     return "\n\n---\n\n".join(blocks)
@@ -123,11 +200,15 @@ def build_orchestrator_graph(
     model_factory=build_chat_model,
     document_tool_fn=search_documents,
     sql_tool_fn=query_business_database,
+    logs_tool_fn=search_logs_tool,
+    emails_tool_fn=search_emails_tool,
+    slack_tool_fn=search_slack_tool,
     analysis_tool_fn=analyze_evidence,
     list_tables_fn=list_business_tables,
     doc_stats_fn=get_index_stats,
+    enabled_sources: list[str] | None = None,
 ):
-    """Compile the 5-node LangGraph StateGraph for multi-source orchestration."""
+    """Compile the multi-source LangGraph StateGraph across documents, SQLite/SQL, logs, emails, and Slack."""
 
     def classify_query_node(state: OrchestratorState) -> dict:
         question = state["question"].strip()
@@ -135,18 +216,46 @@ def build_orchestrator_graph(
         tool_status = dict(state.get("tool_status", {}))
 
         try:
+            avail = get_five_source_availability(settings)
+        except Exception:
+            avail = {}
+
+        try:
             available_tables = list_tables_fn(settings)
         except Exception:
             available_tables = []
 
+        if not available_tables and avail.get("sqlite", {}).get("available"):
+            available_tables = list(avail["sqlite"].get("table_names", []))
+
         try:
             doc_count = int(doc_stats_fn(settings).get("document_count", 0))
         except Exception:
-            doc_count = 1 if vector_store is not None else 0
+            doc_count = 1 if vector_store is not None else int(avail.get("documents", {}).get("files_in_folder", 0))
+
+        logs_info = avail.get("logs", {})
+        emails_info = avail.get("emails", {})
+        slack_info = avail.get("slack", {})
+        has_logs = bool(logs_info.get("available"))
+        has_emails = bool(emails_info.get("available"))
+        has_slack = bool(slack_info.get("available"))
+        extra_summary = (
+            f"- Operational Logs: {logs_info.get('records', 0)} records across {logs_info.get('files', 0)} file(s)\n"
+            f"- Emails: {emails_info.get('emails', 0)} messages (+ {emails_info.get('attachments', 0)} attachments)\n"
+            f"- Slack: {slack_info.get('messages', 0)} messages across {slack_info.get('channels', 0)} channels"
+        )
 
         prompt_messages = [
             ("system", CLASSIFICATION_SYSTEM_PROMPT),
-            ("human", build_classification_prompt(question, available_tables, doc_count)),
+            (
+                "human",
+                build_classification_prompt(
+                    question,
+                    available_tables,
+                    doc_count,
+                    extra_sources_summary=extra_summary,
+                ),
+            ),
         ]
 
         parsed: QueryClassification | None = None
@@ -192,13 +301,20 @@ def build_orchestrator_graph(
                 question,
                 has_docs=(doc_count > 0 or vector_store is not None),
                 has_sql=bool(available_tables),
+                has_logs=has_logs,
+                has_emails=has_emails,
+                has_slack=has_slack,
             )
         else:
-            # Ensure targeted query fields are populated when a retrieval route is chosen.
-            if parsed.route in ("documents", "both") and not parsed.document_query:
+            needed = _resolve_selected_tools(parsed, enabled_sources=enabled_sources)
+            if "documents" in needed and not parsed.document_query:
                 parsed = parsed.model_copy(update={"document_query": question})
-            if parsed.route in ("sql", "both") and not parsed.sql_question:
+            if "sql" in needed and not parsed.sql_question:
                 parsed = parsed.model_copy(update={"sql_question": question})
+            if any(t in _COMMS_LOG_TOOLS for t in needed) and not parsed.comms_logs_query:
+                parsed = parsed.model_copy(update={"comms_logs_query": question})
+            if enabled_sources is not None and parsed.route != "direct":
+                parsed = parsed.model_copy(update={"selected_tools": needed})
             tool_status["classify_query"] = "ok"
 
         return {
@@ -268,15 +384,59 @@ def build_orchestrator_graph(
             "errors": errors,
         }
 
+    def search_comms_logs_node(state: OrchestratorState) -> dict:
+        classification = state.get("classification")
+        needed = _resolve_selected_tools(classification, enabled_sources=enabled_sources)
+        q = (classification.comms_logs_query if classification else "") or state["question"]
+        tools_executed = list(state.get("tools_executed", []))
+        tool_status = dict(state.get("tool_status", {}))
+        errors = list(state.get("errors", []))
+        records: list[EvidenceRecord] = []
+
+        tool_dispatch = [
+            ("logs", "search_logs", logs_tool_fn),
+            ("emails", "search_emails", emails_tool_fn),
+            ("slack", "search_slack", slack_tool_fn),
+        ]
+        for key, tool_name, fn in tool_dispatch:
+            if key not in needed:
+                continue
+            try:
+                res = fn(q, settings)
+                records.extend(res)
+                tools_executed.append(tool_name)
+                tool_status[tool_name] = "ok" if res else "empty"
+            except Exception as exc:
+                tools_executed.append(tool_name)
+                tool_status[tool_name] = "error"
+                errors.append(f"{tool_name} failed: {exc}")
+
+        return {
+            "comms_logs_records": records,
+            "tools_executed": tools_executed,
+            "tool_status": tool_status,
+            "errors": errors,
+        }
+
     def aggregate_evidence_node(state: OrchestratorState) -> dict:
         classification = state.get("classification")
         doc_res = state.get("document_result")
         sql_res = state.get("sql_result")
+        comms_recs = list(state.get("comms_logs_records", []))
         tools_executed = list(state.get("tools_executed", []))
         tool_status = dict(state.get("tool_status", {}))
         errors = list(state.get("errors", []))
 
-        records = build_evidence_records(doc_res, sql_res)
+        raw_records = build_evidence_records(doc_res, sql_res) + comms_recs
+        seen_keys: set[tuple[str, str]] = set()
+        records: list[EvidenceRecord] = []
+        for rec in raw_records:
+            dedup_key = (rec.source_type, rec.source_identifier or rec.source_reference or rec.content[:120])
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            records.append(rec)
+
         try:
             analysis = analysis_tool_fn(
                 records,
@@ -312,18 +472,21 @@ def build_orchestrator_graph(
         errors = list(state.get("errors", []))
 
         if route == "direct":
-            text, used_model, err = invoke_with_fallback(
-                [
-                    ("system", DIRECT_ANSWER_SYSTEM_PROMPT),
-                    ("human", question),
-                ],
-                settings,
-                llm=synthesis_llm,
-                model_factory=model_factory,
-            )
+            try:
+                text, used_model, err = invoke_with_fallback(
+                    [
+                        ("system", DIRECT_ANSWER_SYSTEM_PROMPT),
+                        ("human", question),
+                    ],
+                    settings,
+                    llm=synthesis_llm,
+                    model_factory=model_factory,
+                )
+            except Exception as exc:
+                text, used_model, err = None, None, str(exc)
             if text is None:
                 errors.append(f"Direct response error: {err}")
-                text = "Hello! I am your Multi-Source Business Intelligence Assistant. Ask a question about your indexed documents or loaded SQL tables."
+                text = "Hello! I am your Multi-Source Business Intelligence Assistant. Ask a question about your indexed documents, SQLite/SQL tables, logs, emails, or Slack messages."
             return {
                 "final_response": text,
                 "errors": errors,
@@ -346,12 +509,15 @@ def build_orchestrator_graph(
             ),
         ]
 
-        text, used_model, err = invoke_with_fallback(
-            messages,
-            settings,
-            llm=synthesis_llm,
-            model_factory=model_factory,
-        )
+        try:
+            text, used_model, err = invoke_with_fallback(
+                messages,
+                settings,
+                llm=synthesis_llm,
+                model_factory=model_factory,
+            )
+        except Exception as exc:
+            text, used_model, err = None, None, str(exc)
         if text is None:
             errors.append(f"Final answer synthesis failed: {err}")
             text = _deterministic_fallback_report(question, records, analysis, errors)
@@ -363,24 +529,34 @@ def build_orchestrator_graph(
         }
 
     def route_after_classification(state: OrchestratorState) -> str:
-        classification = state.get("classification")
-        route = classification.route if classification else "direct"
-        if route == "direct":
+        needed = _resolve_selected_tools(state.get("classification"), enabled_sources=enabled_sources)
+        if not needed:
             return "generate_final_answer"
-        if route == "sql":
+        if "documents" in needed:
+            return "search_documents"
+        if "sql" in needed:
             return "query_database"
-        return "search_documents"
+        return "search_comms_logs"
 
     def route_after_documents(state: OrchestratorState) -> str:
-        classification = state.get("classification")
-        if classification and classification.route == "both":
+        needed = _resolve_selected_tools(state.get("classification"), enabled_sources=enabled_sources)
+        if "sql" in needed:
             return "query_database"
+        if any(t in _COMMS_LOG_TOOLS for t in needed):
+            return "search_comms_logs"
+        return "aggregate_evidence"
+
+    def route_after_sql(state: OrchestratorState) -> str:
+        needed = _resolve_selected_tools(state.get("classification"), enabled_sources=enabled_sources)
+        if any(t in _COMMS_LOG_TOOLS for t in needed):
+            return "search_comms_logs"
         return "aggregate_evidence"
 
     graph = StateGraph(OrchestratorState)
     graph.add_node("classify_query", classify_query_node)
     graph.add_node("search_documents", search_documents_node)
     graph.add_node("query_database", query_database_node)
+    graph.add_node("search_comms_logs", search_comms_logs_node)
     graph.add_node("aggregate_evidence", aggregate_evidence_node)
     graph.add_node("generate_final_answer", generate_final_answer_node)
 
@@ -392,6 +568,7 @@ def build_orchestrator_graph(
             "generate_final_answer": "generate_final_answer",
             "query_database": "query_database",
             "search_documents": "search_documents",
+            "search_comms_logs": "search_comms_logs",
         },
     )
     graph.add_conditional_edges(
@@ -399,10 +576,19 @@ def build_orchestrator_graph(
         route_after_documents,
         {
             "query_database": "query_database",
+            "search_comms_logs": "search_comms_logs",
             "aggregate_evidence": "aggregate_evidence",
         },
     )
-    graph.add_edge("query_database", "aggregate_evidence")
+    graph.add_conditional_edges(
+        "query_database",
+        route_after_sql,
+        {
+            "search_comms_logs": "search_comms_logs",
+            "aggregate_evidence": "aggregate_evidence",
+        },
+    )
+    graph.add_edge("search_comms_logs", "aggregate_evidence")
     graph.add_edge("aggregate_evidence", "generate_final_answer")
     graph.add_edge("generate_final_answer", END)
 
@@ -426,6 +612,7 @@ def run_orchestrator(
         "classification": None,
         "document_result": None,
         "sql_result": None,
+        "comms_logs_records": [],
         "evidence_records": [],
         "analysis": None,
         "tools_executed": [],
