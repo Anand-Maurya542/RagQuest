@@ -1,0 +1,21 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: bizrag-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bizrag
+      POSTGRES_USER: bizrag
+      POSTGRES_PASSWORD: bizrag_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - bizrag_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bizrag -d bizrag"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  bizrag_pgdata:

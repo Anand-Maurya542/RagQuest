@@ -1,0 +1,15 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.streamlit/secrets.toml
+.DS_Store
+*.log
+
+data/documents/*
+!data/documents/.gitkeep
+ANTIGRAVITY_BUILD_PROMPT.md
+PROJECT_LEARNING_GUIDE.md
+docs/PROJECT_LEARNING_GUIDE.md
