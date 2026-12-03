@@ -5,6 +5,7 @@ from typing import Any
 
 import streamlit as st
 
+from src.chat_assistant import invalidate_query_cache
 from src.config import Settings
 from src.ingestion import SUPPORTED_EXTENSIONS, index_file_bytes, validate_file_input
 from src.models import IndexedFileResult
@@ -66,6 +67,8 @@ def index_uploaded_files(
             results.append(res)
         except Exception as exc:
             errors.append(f"{getattr(uploaded, 'name', 'upload')}: {exc}")
+    if any(r.status in ("indexed", "replaced") for r in results):
+        invalidate_query_cache()
     return results, errors
 
 
@@ -105,4 +108,6 @@ def index_documents_folder(
             results.append(res)
         except Exception as exc:
             errors.append(f"{path.name}: {exc}")
+    if any(r.status in ("indexed", "replaced") for r in results):
+        invalidate_query_cache()
     return results, errors

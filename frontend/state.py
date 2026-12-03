@@ -6,6 +6,7 @@ from typing import Any
 
 import streamlit as st
 
+from src.chat_history import load_chat_session, load_recent_chats
 from src.comms_logs import get_five_source_availability
 from src.config import Settings
 from src.sql_schema import inspect_business_schema
@@ -13,9 +14,8 @@ from src.sqlite_executor import get_sqlite_path, list_sqlite_tables
 from src.vector_store import check_database_health
 
 
-def init_session_state() -> None:
-    """Initialize consistent session-state keys without resetting user work."""
-    # TODO: Persist recent_chats in a backend database so chat history survives browser reloads.
+def init_session_state(settings: Settings | None = None) -> None:
+    """Initialize consistent session-state keys and hydrate persisted chat sessions once per session."""
     defaults: dict[str, Any] = {
         "messages": [],
         "recent_chats": [],
@@ -44,6 +44,8 @@ def init_session_state() -> None:
         "active_preset_text": "",
         "inv_max_iter": 5,
         "inv_rate_sleep": True,
+        "enable_query_cache": os.getenv("DISABLE_QUERY_CACHE", "").strip() != "1",
+        "redact_pii": os.getenv("REDACT_PII", "").strip() == "1",
         "debug_retrieval": os.getenv("DEBUG_RETRIEVAL", "").strip() == "1",
         "selected_citation_key": None,
         "show_gap_closure_plan": False,
@@ -51,6 +53,25 @@ def init_session_state() -> None:
     for key, val in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = val
+
+    if not st.session_state.get("_chat_history_hydrated"):
+        st.session_state["_chat_history_hydrated"] = True
+        try:
+            persisted = load_recent_chats(limit=20, settings=settings)
+            if persisted and not st.session_state.get("recent_chats"):
+                st.session_state["recent_chats"] = persisted
+            qp_chat_id = None
+            try:
+                qp_chat_id = st.query_params.get("chat")
+            except Exception:
+                qp_chat_id = None
+            if qp_chat_id and not st.session_state.get("messages"):
+                restored = load_chat_session(str(qp_chat_id), settings=settings)
+                if restored and restored.get("messages"):
+                    st.session_state["active_chat_id"] = restored["id"]
+                    st.session_state["messages"] = [dict(m) for m in restored["messages"]]
+        except Exception:
+            pass
 
 
 def gather_live_system_status(settings: Settings) -> dict[str, Any]:

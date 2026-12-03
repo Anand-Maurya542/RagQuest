@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import math
+import os
 import re
+import threading
 import time
+from collections import OrderedDict
 
 from langchain_core.embeddings import Embeddings
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -28,6 +31,7 @@ class GeminiRetrievalEmbeddings(Embeddings):
         embedder_cls=GoogleGenerativeAIEmbeddings,
         sleep_fn=time.sleep,
         max_rate_limit_retries: int = 3,
+        cache_size: int | None = None,
     ) -> None:
         if dimensions <= 0:
             raise ValueError(f"dimensions must be positive, got {dimensions}.")
@@ -36,6 +40,16 @@ class GeminiRetrievalEmbeddings(Embeddings):
         self.dimensions = dimensions
         self._sleep = sleep_fn
         self._max_retries = max_rate_limit_retries
+        if cache_size is None:
+            try:
+                cache_size = max(0, int(os.getenv("EMBEDDING_CACHE_SIZE", "256")))
+            except ValueError:
+                cache_size = 256
+        self._cache_size = max(0, int(cache_size))
+        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
+        self._cache_lock = threading.Lock()
+        self._cache_hits = 0
+        self._cache_misses = 0
 
         common = {
             "model": model,
@@ -78,8 +92,42 @@ class GeminiRetrievalEmbeddings(Embeddings):
         return [self._normalize(vector) for vector in vectors]
 
     def embed_query(self, text: str) -> list[float]:
+        cache_key = text.strip() or text
+        if self._cache_size > 0:
+            with self._cache_lock:
+                cached = self._query_cache.get(cache_key)
+                if cached is not None:
+                    self._query_cache.move_to_end(cache_key)
+                    self._cache_hits += 1
+                    return list(cached)
+
         vector = self._call_with_backoff(self._query_embedder.embed_query, text)
-        return self._normalize(vector)
+        normalized = self._normalize(vector)
+        if self._cache_size > 0:
+            with self._cache_lock:
+                self._cache_misses += 1
+                self._query_cache[cache_key] = list(normalized)
+                self._query_cache.move_to_end(cache_key)
+                while len(self._query_cache) > self._cache_size:
+                    self._query_cache.popitem(last=False)
+        return normalized
+
+    def cache_stats(self) -> dict[str, int]:
+        """Return query-embedding cache size, hit, and miss counts."""
+        with self._cache_lock:
+            return {
+                "size": len(self._query_cache),
+                "max_size": self._cache_size,
+                "hits": self._cache_hits,
+                "misses": self._cache_misses,
+            }
+
+    def clear_cache(self) -> None:
+        """Clear cached query embeddings and reset hit/miss counters."""
+        with self._cache_lock:
+            self._query_cache.clear()
+            self._cache_hits = 0
+            self._cache_misses = 0
 
 
 def verify_embedding_dimension(embeddings: Embeddings, expected_dimensions: int) -> int:

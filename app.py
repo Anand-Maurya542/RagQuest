@@ -27,18 +27,24 @@ from src.chat_assistant import (
     _collect_limitations,
     build_answer_prompt,
     build_structured_sources,
+    clear_query_cache,
+    export_chat_markdown,
     format_answer_markdown,
     format_conversation_history,
     format_evidence_chunks,
     format_retrieval_debug_report,
     generate_followup_suggestions,
+    get_query_cache_stats,
     log_answer_feedback,
+    query_cache_scope,
     resolve_citations_in_text,
     retrieve_evidence_for_question,
     split_answer_and_evidence,
     stream_formatted_answer,
 )
+from src.chat_history import clear_all_chats, delete_chat_session, save_chat_session
 from src.config import get_settings
+from src.privacy import redact_pii, redact_sources
 
 # Clickable starter questions rendered in the empty chat state (first two fixed for regression verification).
 _EXAMPLE_QUESTIONS: tuple[str, ...] = (
@@ -57,7 +63,6 @@ st.set_page_config(
 )
 
 inject_enterprise_theme()
-init_session_state()
 
 try:
     settings = get_settings()
@@ -66,6 +71,7 @@ except Exception as exc:
     st.info("Copy `.env.example` to `.env`, set `GOOGLE_API_KEY` (or `GEMINI_API_KEY`), and restart Streamlit.")
     st.stop()
 
+init_session_state(settings=settings)
 sys_status = gather_live_system_status(settings)
 
 
@@ -76,7 +82,7 @@ def _ensure_active_chat_id() -> str:
 
 
 def _sync_active_chat_to_sidebar_history() -> None:
-    """Save the active conversation into session_state['recent_chats'] once a turn exists."""
+    """Save the active conversation into session_state['recent_chats'] and SQLite chat history."""
     msgs: list[dict[str, Any]] = st.session_state.get("messages") or []
     first_user = next((str(m.get("content") or "").strip() for m in msgs if m.get("role") == "user"), "")
     if not first_user:
@@ -84,12 +90,19 @@ def _sync_active_chat_to_sidebar_history() -> None:
     chat_id = _ensure_active_chat_id()
     raw_title = " ".join(first_user.split())
     title = (raw_title[:37] + "...") if len(raw_title) > 40 else raw_title
-    entry = {"id": chat_id, "title": title, "messages": [dict(m) for m in msgs]}
+    saved_msgs = [dict(m) for m in msgs]
+    entry = {"id": chat_id, "title": title, "messages": saved_msgs}
 
     recent: list[dict[str, Any]] = list(st.session_state.get("recent_chats") or [])
     recent = [c for c in recent if c.get("id") != chat_id]
     recent.insert(0, entry)
-    st.session_state["recent_chats"] = recent[:10]
+    st.session_state["recent_chats"] = recent[:20]
+
+    try:
+        save_chat_session(chat_id, title, saved_msgs, settings=settings, max_chats=30)
+        st.query_params["chat"] = chat_id
+    except Exception:
+        pass
 
 
 _TYPE_ICON_MAP: dict[str, tuple[str, str]] = {
@@ -193,16 +206,24 @@ else:
     _citation_modal = None
 
 
-def _open_citation_dialog(cite_item: dict[str, Any]) -> None:
+def _open_citation_dialog(cite_item: dict[str, Any], mask_pii: bool = False) -> None:
     """Open st.dialog (with inline expander fallback if unavailable) showing source details."""
+    item_to_show = dict(cite_item)
+    if mask_pii and item_to_show.get("matched_sources"):
+        item_to_show["matched_sources"] = redact_sources(list(item_to_show["matched_sources"]))
     if _citation_modal is not None:
-        _citation_modal(cite_item)
+        _citation_modal(item_to_show)
     else:
-        with st.expander(f"Source inspection · {cite_item.get('label', '')}", expanded=True):
-            _render_dialog_contents(cite_item)
+        with st.expander(f"Source inspection · {item_to_show.get('label', '')}", expanded=True):
+            _render_dialog_contents(item_to_show)
 
 
-def _render_chip_grid(cites: list[dict[str, Any]], key_prefix: str, cols_per_row: int = 4) -> None:
+def _render_chip_grid(
+    cites: list[dict[str, Any]],
+    key_prefix: str,
+    cols_per_row: int = 4,
+    mask_pii: bool = False,
+) -> None:
     """Render compact, flex-wrapping, WCAG AA color-coded citation chips with dashed amber unverified style."""
     with st.container(horizontal=True, gap="small"):
         for idx, chip in enumerate(cites):
@@ -217,10 +238,15 @@ def _render_chip_grid(cites: list[dict[str, Any]], key_prefix: str, cols_per_row
             lbl = chip["label"] if verified else f"⚠ {chip['label']}"
             render_html_block(f'<span class="{marker_cls}"></span>')
             if st.button(lbl, key=f"{key_prefix}_{idx}", help=help_txt):
-                _open_citation_dialog(chip)
+                _open_citation_dialog(chip, mask_pii=mask_pii)
 
 
-def _render_citation_chips(answer_text: str, sources: list[dict[str, Any]], msg_idx: int) -> None:
+def _render_citation_chips(
+    answer_text: str,
+    sources: list[dict[str, Any]],
+    msg_idx: int,
+    mask_pii: bool = False,
+) -> None:
     """Render grouped clickable citation chips (Docs, Database, Emails, Slack, Logs) with +N more toggle."""
     resolved = resolve_citations_in_text(answer_text, sources)
     if not resolved:
@@ -236,7 +262,7 @@ def _render_citation_chips(answer_text: str, sources: list[dict[str, Any]], msg_
         render_html_block(
             f'<div class="mwi-chip-group-label">{lucide_svg(icon_name, size=12, color=THEME_COLORS["muted"])} {html.escape(group_label)}</div>'
         )
-        _render_chip_grid(group_chips, key_prefix=f"ans_chip_{msg_idx}_{ctype}")
+        _render_chip_grid(group_chips, key_prefix=f"ans_chip_{msg_idx}_{ctype}", mask_pii=mask_pii)
 
     if len(resolved) > 6:
         toggle_label = f"+{len(resolved) - 6} more" if not show_all else "Show fewer"
@@ -259,23 +285,26 @@ def _render_assistant_body(
     raw_answer: str,
     sources: list[dict[str, Any]] | None = None,
     msg_idx: int = 0,
+    mask_pii: bool = False,
 ) -> None:
     """Render Answer visibly above a divider, and collapse Supporting Evidence with inline clickable source IDs."""
     answer_body, evidence_body, ev_count = split_answer_and_evidence(raw_answer)
+    ans_display = redact_pii(answer_body or raw_answer) if mask_pii else (answer_body or raw_answer)
+    ev_display = redact_pii(evidence_body) if (mask_pii and evidence_body) else evidence_body
 
     render_html_block('<div class="mwi-section-label">Answer</div>')
-    st.markdown(format_answer_markdown(answer_body or raw_answer))
+    st.markdown(format_answer_markdown(ans_display))
 
     if evidence_body:
         render_html_block('<hr class="mwi-section-divider" />')
         render_html_block('<div class="mwi-section-label">Supporting Evidence</div>')
         ev_title = f"Evidence · {ev_count} source types"
         with st.expander(ev_title, expanded=False):
-            # Render all evidence bullets as one intact Markdown list, then inline clickable source chips below.
-            st.markdown(format_answer_markdown(evidence_body))
+            # Resolve clickable IDs before optional PII masking so citations remain interactive.
             ev_cites = resolve_citations_in_text(evidence_body, sources or [])
+            st.markdown(format_answer_markdown(ev_display))
             if ev_cites:
-                _render_chip_grid(ev_cites, key_prefix=f"ev_chip_{msg_idx}", cols_per_row=4)
+                _render_chip_grid(ev_cites, key_prefix=f"ev_chip_{msg_idx}", cols_per_row=4, mask_pii=mask_pii)
 
 
 def _find_preceding_user_question(messages: list[dict[str, Any]], assistant_idx: int) -> str:
@@ -285,9 +314,15 @@ def _find_preceding_user_question(messages: list[dict[str, Any]], assistant_idx:
     return ""
 
 
-def _render_message_actions(msg_idx: int, msg: dict[str, Any], messages: list[dict[str, Any]]) -> None:
+def _render_message_actions(
+    msg_idx: int,
+    msg: dict[str, Any],
+    messages: list[dict[str, Any]],
+    mask_pii: bool = False,
+) -> None:
     """Render Copy, Regenerate, and Thumbs Up/Down controls under an assistant message."""
     raw_content = str(msg.get("content") or "")
+    copy_content = redact_pii(raw_content) if mask_pii else raw_content
     user_q = _find_preceding_user_question(messages, msg_idx)
     rating_saved = msg.get("feedback_rating")
 
@@ -314,9 +349,9 @@ def _render_message_actions(msg_idx: int, msg: dict[str, Any], messages: list[di
             st.rerun()
 
     if st.session_state.pop(f"trigger_clipboard_{msg_idx}", False):
-        st.session_state["_pending_clipboard_text"] = raw_content
+        st.session_state["_pending_clipboard_text"] = copy_content
     if st.session_state.get(f"show_copy_{msg_idx}"):
-        st.code(raw_content, language="markdown")
+        st.code(copy_content, language="markdown")
 
 
 def _render_followup_chips(msg_idx: int, msg: dict[str, Any]) -> None:
@@ -389,6 +424,10 @@ def _render_minimal_sidebar() -> None:
             st.session_state["messages"] = []
             st.session_state["active_chat_id"] = uuid.uuid4().hex[:8]
             st.session_state["pending_question"] = None
+            try:
+                st.query_params.pop("chat", None)
+            except Exception:
+                pass
             st.rerun()
 
         # Compact inventory counts shown right below New chat.
@@ -414,11 +453,42 @@ def _render_minimal_sidebar() -> None:
                 for chat in recent_chats:
                     cid = str(chat.get("id") or "")
                     title = str(chat.get("title") or "Untitled chat")
-                    if st.button(title, key=f"recent_chat_{cid}", width="stretch"):
-                        st.session_state["active_chat_id"] = cid
-                        st.session_state["messages"] = [dict(m) for m in (chat.get("messages") or [])]
-                        st.session_state["pending_question"] = None
-                        st.rerun()
+                    col_open, col_del = st.columns([5, 1], gap="small")
+                    with col_open:
+                        if st.button(title, key=f"recent_chat_{cid}", width="stretch"):
+                            st.session_state["active_chat_id"] = cid
+                            st.session_state["messages"] = [dict(m) for m in (chat.get("messages") or [])]
+                            st.session_state["pending_question"] = None
+                            try:
+                                st.query_params["chat"] = cid
+                            except Exception:
+                                pass
+                            st.rerun()
+                    with col_del:
+                        if st.button("✕", key=f"del_chat_{cid}", help="Delete saved chat"):
+                            delete_chat_session(cid, settings=settings)
+                            st.session_state["recent_chats"] = [
+                                c for c in recent_chats if str(c.get("id") or "") != cid
+                            ]
+                            if st.session_state.get("active_chat_id") == cid:
+                                st.session_state["messages"] = []
+                                st.session_state["active_chat_id"] = uuid.uuid4().hex[:8]
+                                try:
+                                    st.query_params.pop("chat", None)
+                                except Exception:
+                                    pass
+                            st.rerun()
+
+        if st.session_state.get("messages"):
+            mask_export = bool(st.session_state.get("redact_pii", False))
+            st.download_button(
+                "Export chat (.md)",
+                data=export_chat_markdown(st.session_state["messages"], mask_pii=mask_export),
+                file_name=f"mwi_chat_{st.session_state.get('active_chat_id') or 'session'}.md",
+                mime="text/markdown",
+                key="export_chat_md_btn",
+                width="stretch",
+            )
 
         sidebar_upload_notes = st.session_state.pop("_sidebar_upload_feedback", None)
         with st.expander(
@@ -468,10 +538,38 @@ def _render_minimal_sidebar() -> None:
                 key="inv_rate_sleep",
             )
             st.checkbox(
+                "Cache repeated queries",
+                key="enable_query_cache",
+                help="Caches retrieval results and answers across identical turns (auto-cleared on document uploads).",
+            )
+            st.checkbox(
+                "Mask PII (emails, IPs, PAN, phone)",
+                key="redact_pii",
+                help="Redacts emails, IPv4 addresses, PAN IDs, phones, and account numbers in UI, dialogs, copy, and exports.",
+            )
+            st.checkbox(
                 "Debug retrieval logging",
                 key="debug_retrieval",
                 help="Logs retrieved chunks (source type, ID, score, snippet) and prompt length.",
             )
+            q_stats = get_query_cache_stats()
+            st.caption(
+                f"Query cache: {q_stats['retrieval_hits'] + q_stats['answer_hits']} hits · "
+                f"{q_stats['retrieval_entries']} retrieval / {q_stats['answer_entries']} answer entries"
+            )
+            if st.button("Clear query cache", key="clear_cache_btn", type="secondary", width="stretch"):
+                clear_query_cache()
+                st.toast("Query cache cleared.")
+            if recent_chats and st.button("Clear all saved chats", key="clear_chats_btn", type="secondary", width="stretch"):
+                clear_all_chats(settings=settings)
+                st.session_state["recent_chats"] = []
+                st.session_state["messages"] = []
+                st.session_state["active_chat_id"] = uuid.uuid4().hex[:8]
+                try:
+                    st.query_params.pop("chat", None)
+                except Exception:
+                    pass
+                st.rerun()
 
 
 def _render_empty_state() -> None:
@@ -533,13 +631,16 @@ with chat_container:
     if not messages and not new_question:
         _render_empty_state()
 
+    mask_pii_flag = bool(st.session_state.get("redact_pii", False))
+
     for idx, msg in enumerate(messages):
         role = msg["role"]
         avatar_icon = ":material/person:" if role == "user" else ":material/radar:"
         with st.chat_message(role, avatar=avatar_icon):
             if role == "user":
                 render_html_block('<span class="mwi-user-marker"></span>')
-                st.markdown(msg["content"])
+                user_text = redact_pii(str(msg["content"])) if mask_pii_flag else msg["content"]
+                st.markdown(user_text)
             elif msg.get("is_error"):
                 st.warning(msg["content"])
                 failed_q = msg.get("failed_question")
@@ -550,14 +651,15 @@ with chat_container:
                     st.rerun()
             else:
                 msg_sources = msg.get("sources") or []
-                _render_assistant_body(msg["content"], sources=msg_sources, msg_idx=idx)
-                _render_citation_chips(msg["content"], msg_sources, idx)
+                _render_assistant_body(msg["content"], sources=msg_sources, msg_idx=idx, mask_pii=mask_pii_flag)
+                _render_citation_chips(msg["content"], msg_sources, idx, mask_pii=mask_pii_flag)
                 _render_limitations_note(msg.get("limitations") or [])
-                _render_message_actions(idx, msg, messages)
+                _render_message_actions(idx, msg, messages, mask_pii=mask_pii_flag)
                 _render_followup_chips(idx, msg)
                 if msg.get("debug_report") and bool(st.session_state.get("debug_retrieval", False)):
                     with st.expander("Debug · Retrieval Chunks & Prompt Length", expanded=False):
-                        st.code(msg["debug_report"], language="text")
+                        dbg_txt = redact_pii(msg["debug_report"]) if mask_pii_flag else msg["debug_report"]
+                        st.code(dbg_txt, language="text")
 
     if new_question:
         clean_q = str(new_question).strip()
@@ -568,15 +670,16 @@ with chat_container:
             messages.append({"role": "user", "content": clean_q, "sources": []})
             with st.chat_message("user", avatar=":material/person:"):
                 render_html_block('<span class="mwi-user-marker"></span>')
-                st.markdown(clean_q)
+                st.markdown(redact_pii(clean_q) if mask_pii_flag else clean_q)
 
             with st.chat_message("assistant", avatar=":material/radar:"):
                 store = get_store_or_error(show_ui_error=False)
                 enable_sleep = bool(st.session_state.get("inv_rate_sleep", True))
                 debug_ret = bool(st.session_state.get("debug_retrieval", False))
+                use_cache = bool(st.session_state.get("enable_query_cache", True))
                 live_slot = st.empty()
                 try:
-                    with live_slot.container():
+                    with live_slot.container(), query_cache_scope(use_cache):
                         with st.spinner("Searching sources..."):
                             retrieved_state = retrieve_evidence_for_question(
                                 clean_q,

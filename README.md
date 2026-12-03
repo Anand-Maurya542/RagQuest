@@ -7,7 +7,8 @@ A Streamlit-based, five-source RAG investigation assistant that answers business
 ## Key Features
 
 - **Five-source retrieval (`src/tools.py`, `src/orchestrator.py`, `src/chat_assistant.py`)**: Searches unstructured policy/postmortem documents (`pgvector`), relational business tables (`SQLite` read-only URI mode and PostgreSQL `biz` schema), operational/audit logs, emails + attachments, and Slack threads.
-- **Single-page chat workspace (`app.py`)**: Maintains scrollable conversation history in `st.session_state["messages"]`, supports multi-turn follow-up questions with recent history context (last 8 messages), supports inline document attachments via `st.chat_input` plus a collapsed **Upload documents** sidebar panel (`PDF`, `DOCX`, `TXT`, `MD`), and provides 5 clickable starter questions plus session-scoped **Recent chats** in the sidebar.
+- **Single-page chat workspace (`app.py`)**: Maintains persistent conversation history across reloads (`src/chat_history.py` via SQLite `data/chat_history.db` + `?chat=<id>` URL restore), supports multi-turn follow-up questions (last 8 messages), supports inline document attachments via `st.chat_input` plus a collapsed **Upload documents** sidebar panel (`PDF`, `DOCX`, `TXT`, `MD`), Markdown transcript export, and 5 clickable starter questions.
+- **Query/embedding caching & PII redaction (`src/embeddings.py`, `src/chat_assistant.py`, `src/privacy.py`)**: Bounded thread-safe LRU query-embedding cache (`cache_size=256`) and 30-minute retrieval/answer TTL cache (auto-invalidated on document uploads), plus configurable PII masking for emails, IPv4 addresses, Indian PAN IDs, phones, and bank account numbers across UI, citation modals, copies, exports, and `feedback.jsonl`.
 - **Strict two-section answer format (`src/chat_assistant.py`)**: Separates direct **Answer** bullets from a collapsed **Supporting Evidence** expander (`Evidence · N source types`) separated by a visual divider.
 - **Precise, regex-verified citations**: Formats citations per source (`filename #pN`, `table:ID`, `EM-xxxx`, `SL-xxxx`, `filename line N`) and verifies cited IDs against retrieved source records via `resolve_citations_in_text()`.
 - **Clickable citation chips (Implemented)**: Renders compact, color-coded citation chips grouped by source type (`Docs`, `Database`, `Emails`, `Slack`, `Logs`) — showing the first 6 with a `+N more` toggle — plus dashed amber `⚠` badges for unverified citations. Clicking any chip opens `@st.dialog("Source Evidence")` (with an inline expander fallback) displaying normalized metadata and verbatim excerpts with a **Copy excerpt** button.
@@ -300,7 +301,6 @@ Run via the Streamlit UI starter chips (`example_chip_0` / `example_chip_1`) or 
 | **`no selectable text found` on PDF** | Scanned image-only PDF without embedded text | OCR is **not included** (`src/ingestion.py`); convert to searchable PDF/TXT/MD first |
 | **UI card clipping or button wrapping issues** | Fixed `height` / `overflow: hidden` or multi-column long text buttons | CSS sets `height: auto !important; overflow: visible !important` on chat containers (`frontend/styles/theme.py`) and stacks follow-ups on individual lines |
 | **Follow-up context limitations** | `build_retrieval_question()` packs the last 8 messages into a single query string for `run_orchestrator()` | Rephrase explicitly if follow-up pronoun resolution drifts |
-| **Ephemeral chat history** | `recent_chats` lives only in `st.session_state` | Reloading the browser clears saved chats |
 
 ---
 
@@ -308,7 +308,6 @@ Run via the Streamlit UI starter chips (`example_chip_0` / `example_chip_1`) or 
 
 These items are **Planned / Not yet implemented** in the current application:
 
-- **Persistent chat database**: Store `st.session_state["recent_chats"]` in a backend database so conversations survive browser reloads (`frontend/state.py` `TODO`).
 - **First-class conversation history in `run_orchestrator`**: Pass structured `conversation_history` natively rather than concatenating history into the retrieval query string (`src/chat_assistant.py` `TODO`).
 - **Dense embeddings / cross-encoder reranking for comms & logs**: Currently only `data/documents/` uses `pgvector` embeddings; emails, Slack, and logs rely on keyword scoring + thread expansion (`src/comms_logs.py`).
 - **OCR support for scanned PDFs**: Currently unimplemented (`src/ingestion.py`).
@@ -318,7 +317,7 @@ These items are **Planned / Not yet implemented** in the current application:
 
 ## Security Notes
 
-- **Never commit `.env` or API keys**: `.gitignore` excludes `.env`, `.streamlit/secrets.toml`, `data/documents/*`, `data/database/`, `data/emails/`, `data/logs/`, and `data/slack/`. Use `.env.example` with placeholder values when sharing configuration.
+- **Never commit `.env` or API keys**: `.gitignore` excludes `.env`, `.streamlit/secrets.toml`, `data/documents/*`, `data/database/`, `data/chat_history.db*`, `data/emails/`, `data/logs/`, `data/slack/`, and `feedback.jsonl`. Use `.env.example` with placeholder values when sharing configuration.
 - **Read-only SQL defense in depth**: LLM-generated SQL is parsed via `sqlparse` (`validate_read_only_sql()`), restricted to a single `SELECT` / `WITH ... SELECT` referencing allowlisted tables (blocking DDL/DML, comments, semicolons, `pg_catalog`, `information_schema`, `pg_read_file`, etc.), and executed under PostgreSQL `SET TRANSACTION READ ONLY` + `statement_timeout` or SQLite `uri=True` (`?mode=ro` + `PRAGMA query_only = ON`).
 - **Prompt injection defense**: Retrieved chunks are treated strictly as untrusted data and delimited inside prompts (`<evidence_text>` / `[DOC ...]` / `[SQL ...]` blocks) with explicit system rules ignoring directives embedded inside emails, logs, or documents.
 - **Confidential dataset handling**: The MWI dataset contains realistic creator earnings, KYC statuses, internal employee IDs, IP addresses, and security audit trails (`mwi_enterprise.db`, `payout_ledger_q3_2026.csv`, `cloud_acl_audit.json`, `emails.json`). Treat both the data files and exported `feedback.jsonl` logs as confidential.
