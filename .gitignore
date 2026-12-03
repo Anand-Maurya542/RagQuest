@@ -13,9 +13,11 @@ data/documents/*
 data/structured/*
 !data/structured/.gitkeep
 data/database/
+data/chat_history.db*
 data/emails/
 data/logs/
 data/slack/
+feedback.jsonl
 data/README.md
 ANTIGRAVITY_BUILD_PROMPT.md
 PROJECT_LEARNING_GUIDE.md

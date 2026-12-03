@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import logging
 import os
 import re
+import threading
 import time
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -13,9 +19,36 @@ from src.config import PROJECT_ROOT, Settings
 from src.llm import build_chat_model, is_transient_capacity_error, message_text
 from src.orchestrator import run_orchestrator
 from src.orchestrator_schemas import EvidenceRecord, OrchestratorState, SqlQueryOutput
+from src.privacy import redact_pii
 from src.tools import build_evidence_records, search_documents, search_emails_tool, search_logs_tool, search_slack_tool
 
 _RETRIEVAL_LOGGER = logging.getLogger("mwi.retrieval_debug")
+
+_QUERY_CACHE_MAX = 64
+_QUERY_CACHE_TTL_S = 1800.0
+_CACHE_LOCK = threading.Lock()
+_CACHE_EPOCH = 0
+_RETRIEVAL_CACHE: OrderedDict[str, tuple[float, OrchestratorState]] = OrderedDict()
+_ANSWER_CACHE: OrderedDict[str, tuple[float, str]] = OrderedDict()
+_CACHE_STATS: dict[str, int] = {"retrieval_hits": 0, "retrieval_misses": 0, "answer_hits": 0, "answer_misses": 0}
+_CACHE_ENABLED_CTX: ContextVar[bool | None] = ContextVar("mwi_query_cache_enabled", default=None)
+
+
+@contextmanager
+def query_cache_scope(enabled: bool):
+    """Temporarily override query cache enablement without altering caller signatures."""
+    token = _CACHE_ENABLED_CTX.set(bool(enabled))
+    try:
+        yield
+    finally:
+        _CACHE_ENABLED_CTX.reset(token)
+
+
+def _is_query_cache_enabled(use_cache: bool) -> bool:
+    ctx_val = _CACHE_ENABLED_CTX.get()
+    if ctx_val is False:
+        return False
+    return bool(use_cache) and os.getenv("DISABLE_QUERY_CACHE", "").strip() != "1"
 
 # Verbatim system prompt template enforcing the structured Answer + Supporting Evidence output format.
 ANSWER_PROMPT_TEMPLATE = """You are the answer writer for MWI Intelligence, a multi-source investigation assistant. Answer the user's question using ONLY the retrieved evidence provided. Follow the output format below exactly.
@@ -995,21 +1028,89 @@ def format_retrieval_debug_report(
     return "\n".join(lines)
 
 
+def _cache_digest(*parts: Any) -> str:
+    joined = "\x1f".join(str(p) for p in parts)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()
+
+
+def invalidate_query_cache() -> None:
+    """Bump cache epoch and drop cached retrieval/answer entries (e.g., after document re-indexing)."""
+    global _CACHE_EPOCH
+    with _CACHE_LOCK:
+        _CACHE_EPOCH += 1
+        _RETRIEVAL_CACHE.clear()
+        _ANSWER_CACHE.clear()
+
+
+def clear_query_cache() -> None:
+    """Clear retrieval & answer caches and reset hit/miss counters."""
+    global _CACHE_EPOCH
+    with _CACHE_LOCK:
+        _CACHE_EPOCH += 1
+        _RETRIEVAL_CACHE.clear()
+        _ANSWER_CACHE.clear()
+        for k in _CACHE_STATS:
+            _CACHE_STATS[k] = 0
+
+
+def get_query_cache_stats() -> dict[str, int]:
+    """Return current cache sizes and hit/miss counters."""
+    with _CACHE_LOCK:
+        return {
+            **_CACHE_STATS,
+            "retrieval_entries": len(_RETRIEVAL_CACHE),
+            "answer_entries": len(_ANSWER_CACHE),
+        }
+
+
 def retrieve_evidence_for_question(
     question: str,
     settings: Settings,
     history: list[dict[str, Any]] | None = None,
     vector_store=None,
+    use_cache: bool = True,
 ) -> OrchestratorState:
-    """Run existing 5-source LangGraph retrieval plus balanced per-source enrichment."""
-    retrieval_q = build_retrieval_question(question, history or [])
+    """Run existing 5-source LangGraph retrieval plus balanced per-source enrichment (with TTL cache)."""
+    cache_enabled = _is_query_cache_enabled(use_cache)
+    hist_list = history or []
+    cache_key = _cache_digest(
+        "ret",
+        " ".join(question.strip().lower().split()),
+        format_conversation_history(hist_list),
+        settings.retrieval_top_k,
+        str(settings.documents_dir),
+        str(settings.data_dir),
+        _CACHE_EPOCH,
+    )
+    now = time.monotonic()
+    if cache_enabled:
+        with _CACHE_LOCK:
+            hit = _RETRIEVAL_CACHE.get(cache_key)
+            if hit is not None and (now - hit[0]) <= _QUERY_CACHE_TTL_S:
+                _RETRIEVAL_CACHE.move_to_end(cache_key)
+                _CACHE_STATS["retrieval_hits"] += 1
+                return copy.deepcopy(hit[1])
+            _RETRIEVAL_CACHE.pop(cache_key, None)
+            _CACHE_STATS["retrieval_misses"] += 1
+
+    retrieval_q = build_retrieval_question(question, hist_list)
     state = run_orchestrator(
         retrieval_q,
         settings,
         vector_store=vector_store,
         synthesis_llm=_RetrievalOnlySynthesisLLM(),
     )
-    return _enrich_per_source_coverage(question, state, settings, vector_store=vector_store)
+    enriched = _enrich_per_source_coverage(question, state, settings, vector_store=vector_store)
+    has_err = bool(enriched.get("errors")) or any(
+        v == "error" for v in (enriched.get("tool_status") or {}).values()
+    )
+    if cache_enabled and not has_err:
+        with _CACHE_LOCK:
+            _RETRIEVAL_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(enriched))
+            _RETRIEVAL_CACHE.move_to_end(cache_key)
+            while len(_RETRIEVAL_CACHE) > _QUERY_CACHE_MAX:
+                _RETRIEVAL_CACHE.popitem(last=False)
+    return enriched
 
 
 def stream_formatted_answer(
@@ -1020,6 +1121,7 @@ def stream_formatted_answer(
     enable_rate_limit_sleep: bool = True,
     temperature: float = 0.1,
     debug_retrieval: bool = False,
+    use_cache: bool = True,
     model_factory=build_chat_model,
 ) -> Iterator[str]:
     """Stream the final answer after retrieval using build_answer_prompt and temperature 0.0-0.2."""
@@ -1032,12 +1134,36 @@ def stream_formatted_answer(
     prompt = build_answer_prompt(question=question, evidence=evidence_str, history=history_str)
     if debug_retrieval or os.getenv("DEBUG_RETRIEVAL", "").strip() == "1":
         _RETRIEVAL_LOGGER.warning("%s", format_retrieval_debug_report(question, records, len(prompt)))
+
+    cache_enabled = _is_query_cache_enabled(use_cache)
+    ans_key = _cache_digest(
+        "ans",
+        prompt,
+        settings.chat_model,
+        round(float(temperature), 3),
+        getattr(model_factory, "__name__", ""),
+        id(model_factory),
+        _CACHE_EPOCH,
+    )
+    now = time.monotonic()
+    if cache_enabled:
+        with _CACHE_LOCK:
+            hit = _ANSWER_CACHE.get(ans_key)
+            if hit is not None and (now - hit[0]) <= _QUERY_CACHE_TTL_S:
+                _ANSWER_CACHE.move_to_end(ans_key)
+                _CACHE_STATS["answer_hits"] += 1
+                yield hit[1]
+                return
+            _ANSWER_CACHE.pop(ans_key, None)
+            _CACHE_STATS["answer_misses"] += 1
+
     messages = [("human", prompt)]
 
     candidate_models = (settings.chat_model, *settings.chat_fallback_models)
     last_exc: Exception | None = None
     for idx, model_name in enumerate(candidate_models):
         emitted_any = False
+        collected: list[str] = []
         try:
             llm = model_factory(settings, model_name=model_name, temperature=temperature)
             if hasattr(llm, "stream"):
@@ -1045,11 +1171,25 @@ def stream_formatted_answer(
                     delta = _raw_chunk_text(getattr(chunk, "content", chunk))
                     if delta:
                         emitted_any = True
+                        collected.append(delta)
                         yield delta
+                full_text = "".join(collected).strip()
+                if cache_enabled and full_text:
+                    with _CACHE_LOCK:
+                        _ANSWER_CACHE[ans_key] = (time.monotonic(), full_text)
+                        _ANSWER_CACHE.move_to_end(ans_key)
+                        while len(_ANSWER_CACHE) > _QUERY_CACHE_MAX:
+                            _ANSWER_CACHE.popitem(last=False)
                 return
             resp = llm.invoke(messages)
             text = message_text(getattr(resp, "content", resp))
             if text:
+                if cache_enabled:
+                    with _CACHE_LOCK:
+                        _ANSWER_CACHE[ans_key] = (time.monotonic(), text)
+                        _ANSWER_CACHE.move_to_end(ans_key)
+                        while len(_ANSWER_CACHE) > _QUERY_CACHE_MAX:
+                            _ANSWER_CACHE.popitem(last=False)
                 yield text
             return
         except Exception as exc:
@@ -1256,17 +1396,39 @@ def log_answer_feedback(
     answer: str,
     rating: str,
     feedback_path: Path | None = None,
+    redact: bool = True,
 ) -> Path:
-    """Append thumbs-up/down rating JSON line to feedback.jsonl."""
+    """Append thumbs-up/down rating JSON line to feedback.jsonl (redacting PII by default)."""
     target = feedback_path or (PROJECT_ROOT / "feedback.jsonl")
+    clean_q = redact_pii(question) if redact else question
+    clean_a = redact_pii(answer) if redact else answer
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "question": question,
-        "answer": answer,
+        "question": clean_q,
+        "answer": clean_a,
         "rating": rating,
+        "pii_redacted": bool(redact),
     }
     target.parent.mkdir(parents=True, exist_ok=True)
     with target.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return target
+
+
+def export_chat_markdown(
+    messages: list[dict[str, Any]],
+    mask_pii: bool = False,
+    mask_financials: bool = False,
+) -> str:
+    """Render a conversation transcript into clean Markdown with optional PII masking."""
+    lines = ["# MWI Intelligence Investigation Transcript", ""]
+    for msg in messages:
+        role = "User" if msg.get("role") == "user" else "Assistant"
+        body = str(msg.get("content") or "").strip()
+        if mask_pii:
+            body = redact_pii(body, mask_financials=mask_financials)
+        lines.append(f"## {role}")
+        lines.append(body)
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
 
