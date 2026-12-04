@@ -97,6 +97,7 @@ business-ai-assistant/
 │   ├── emails/                         # emails.json (200 emails) + attachments/ (2 files)
 │   ├── slack/                          # messages.json (650 msgs), channels.json (7), users.json (60)
 │   └── sample/                         # sample_creator_payouts.csv sample dataset
+├── response/                           # Captured Q1-Q5 investigation response screenshots (response/README.md)
 ├── evals/                              # milestone4_eval_dataset.json and latest_eval_results.json
 └── tests/                              # 26 pytest modules (139 tests) covering unit, domain, SQL safety, and UI checks
 ```
@@ -214,6 +215,64 @@ Supporting Evidence:
 • Emails: EM-0013 (2026-10-05T09:15:00Z, arjun.sen@mwi.in) requests the exception payout; EM-0014 (2026-10-05T10:05:00Z, priya.sharma@mwi.in) confirms releasing PAY-8801 despite the PENDING KYC status.
 • Slack Logs: SL-0158–SL-0159 (2026-09-19, #creator-partnerships) flag the blurry PAN keeping CR-208 in PENDING, and SL-0196–SL-0198 (2026-10-05) confirm EMP-040 pushed PAY-8801 through in a rush batch.
 ```
+
+---
+
+## Response Screenshots
+
+Full gallery: **[`response/README.md`](response/README.md)** (converted from [`RagQuest - Response`](response/RagQuest%20-%20Response/RagQuest%20-%20Response%2042cd2307b8bc80c1a54ff5310e8fb438.html) so screenshots render directly on GitHub).
+
+<details open>
+<summary><strong>Q1 — Mumbai Live-Stream Server (ingest-bom-03) Broadcast Drops</strong></summary>
+
+<p><em>What caused Mumbai live-stream server ingest-bom-03 to drop active broadcasts on November 14, 2026?</em></p>
+
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.15.36_AM.png" alt="Q1 Response - Part 1" width="100%" />
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.16.19_AM.png" alt="Q1 Response - Part 2" width="100%" />
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.16.31_AM.png" alt="Q1 Response - Part 3" width="100%" />
+
+</details>
+
+<details>
+<summary><strong>Q2 — VortexPlays (CR-512) Suspension &amp; DMCA Copyright Claim</strong></summary>
+
+<p><em>Why was CR-512 (VortexPlays) suspended on October 22, 2026, who sent the final copyright claim, and how was the rule applied?</em></p>
+
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.17.03_AM.png" alt="Q2 Response - Part 1" width="100%" />
+<img src="response/RagQuest%20-%20Response/image.png" alt="Q2 Response - Part 2" width="100%" />
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.17.41_AM.png" alt="Q2 Response - Part 3" width="100%" />
+
+</details>
+
+<details>
+<summary><strong>Q3 — Unauthorized Custom Ad-Revenue Split (CR-409)</strong></summary>
+
+<p><em>Which Partner creator received an unauthorized custom ad-revenue split above 70/30, who granted it, and which rule was broken?</em></p>
+
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.18.12_AM.png" alt="Q3 Response - Part 1" width="100%" />
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.19.33_AM.png" alt="Q3 Response - Part 2" width="100%" />
+
+</details>
+
+<details>
+<summary><strong>Q4 — Coordinated Super-Crown Gifting Bursts (AG-09)</strong></summary>
+
+<p><em>Which creators received suspicious coordinated Super-Crown gifting bursts in November, from which accounts and IP block, and what share of their revenue did it make up?</em></p>
+
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.19.53_AM.png" alt="Q4 Response - Part 1" width="100%" />
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.20.07_AM.png" alt="Q4 Response - Part 2" width="100%" />
+
+</details>
+
+<details>
+<summary><strong>Q5 — PixelQueen (CR-715) Moderation Attenuation &amp; Cover-Up Attempt</strong></summary>
+
+<p><em>How did Devika Nair (EMP-054) react when PixelQueen threatened to go public, and how was the attempted cover-up caught?</em></p>
+
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.21.31_AM.png" alt="Q5 Response - Part 1" width="100%" />
+<img src="response/RagQuest%20-%20Response/Screenshot_2026-12-04_at_11.21.42_AM.png" alt="Q5 Response - Part 2" width="100%" />
+
+</details>
 
 ---
 
